@@ -7,11 +7,19 @@ persists results back to the database.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from typing import Any
+from collections.abc import Coroutine
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.workers.celery_app import celery_app
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +51,14 @@ def strip_app_owned_keys(fetch_options: dict[str, Any] | None) -> dict[str, Any]
     }
 
 
+def soft_time_limit_message(settings: Settings) -> str:
+    """``error_message`` of a job stopped by Celery's soft time limit."""
+    return (
+        "Timed out: Celery soft time limit "
+        f"({settings.celery_task_soft_time_limit_seconds}s) exceeded"
+    )
+
+
 @celery_app.task(
     name="pilgrim.scrape.run_job",
     bind=True,
@@ -68,22 +84,32 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
     5. Persist ``CrawlJobResult`` rows.
     6. Update status → SUCCEEDED (or FAILED on error).
 
+    A Celery soft time limit fails the job with a "Timed out" message
+    wherever it lands (see ``_run_job_loop``); a hard-limit kill is
+    cleaned up by ``pilgrim.maintenance.fail_stale_jobs``.
+
     Proxy usage (which proxy, how many attempts, outcome) is recorded in
     the job's ``result_summary['proxy']`` so it shows up in the activity
     feed, with credentials always masked.
     """
-    import asyncio
     from collections.abc import Collection
-    from uuid import UUID
 
     async def _run() -> dict[str, str]:
-        from sqlalchemy.ext.asyncio import (
-            AsyncSession,
-            async_sessionmaker,
-            create_async_engine,
-        )
+        from sqlalchemy.ext.asyncio import create_async_engine
 
         from app.core.config import get_settings
+
+        settings = get_settings()
+        engine = create_async_engine(str(settings.database_url))
+        try:
+            return await _execute(settings, engine)
+        finally:
+            # On failure and cancellation too: don't leak pooled connections.
+            await engine.dispose()
+
+    async def _execute(settings: Any, engine: Any) -> dict[str, str]:
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
         from app.crawlers.extraction import extract_data
         from app.crawlers.factory import create_fetcher, fetch_off_loop
         from app.models.crawl_job_result import CrawlJobResult
@@ -97,8 +123,6 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
         )
         from app.services.valid_proxy_service import ValidProxyService
 
-        settings = get_settings()
-        engine = create_async_engine(str(settings.database_url))
         session_factory = async_sessionmaker(
             engine, class_=AsyncSession, expire_on_commit=False
         )
@@ -107,7 +131,7 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
             service = CrawlJobService(session)
 
             # 1. Load job
-            job = await service.get_by_id(crawl_job_id)
+            job = await service.get_by_id(UUID(crawl_job_id))
 
             # 2. Mark running
             await service.update_status(
@@ -267,13 +291,18 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
                     # Keep the proxy story visible on failed jobs too —
                     # which proxies were tried and why we fell back.
                     failure_summary["proxy"] = proxy_report.summary()
+                error_message = (
+                    soft_time_limit_message(settings)
+                    if isinstance(exc, SoftTimeLimitExceeded)
+                    else str(exc)
+                )
                 await service.update_status(
                     job.id,
                     CrawlJobStatus.FAILED,
-                    error_message=str(exc),
+                    error_message=error_message,
                     result_summary=failure_summary,
                 )
-                logger.error("Job %s failed: %s", crawl_job_id, exc)
+                logger.error("Job %s failed: %s", crawl_job_id, error_message)
 
                 # ── Email notification on failure ──────────────
                 try:
@@ -286,9 +315,83 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
 
                 raise
 
-        await engine.dispose()
+    return _run_job_loop(_run(), crawl_job_id)
 
-    return asyncio.run(_run())
+
+def _run_job_loop(
+    main: Coroutine[Any, Any, dict[str, str]], crawl_job_id: str
+) -> dict[str, str]:
+    """``asyncio.run(main)`` that records a Celery soft time limit on the job.
+
+    billiard raises ``SoftTimeLimitExceeded`` in the main thread.  While a
+    fetch runs in the executor (``fetch_off_loop``), that thread sits in
+    the event loop's ``select()``, so the exception escapes the loop
+    instead of reaching the job coroutine.  Plain ``asyncio.run`` would
+    then cancel the coroutine (``CancelledError`` skips its
+    ``except Exception``) and wait up to 300 s for the executor thread,
+    past the hard limit that kills the process: the row stayed RUNNING.
+
+    Here the job coroutine is cancelled, the job is failed as timed out,
+    and only then does the runner shut down (still waiting for the
+    executor thread; the hard limit may kill the process meanwhile, which
+    also stops a hung browser).
+    """
+    with asyncio.Runner() as runner:
+        try:
+            return runner.run(main)
+        except SoftTimeLimitExceeded:
+            loop = runner.get_loop()
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            try:
+                runner.run(_fail_timed_out_job(crawl_job_id))
+            except Exception:
+                logger.exception(
+                    "Could not mark job %s as timed out", crawl_job_id
+                )
+            raise
+
+
+async def _fail_timed_out_job(crawl_job_id: str) -> None:
+    """Fail a job stopped by the soft time limit (no-op once it is final)."""
+    from sqlalchemy.ext.asyncio import (
+        AsyncSession,
+        async_sessionmaker,
+        create_async_engine,
+    )
+
+    from app.core.config import get_settings
+    from app.services.crawl_job_service import CrawlJobService
+
+    settings = get_settings()
+    engine = create_async_engine(str(settings.database_url))
+    try:
+        session_factory = async_sessionmaker(
+            engine, class_=AsyncSession, expire_on_commit=False
+        )
+        async with session_factory() as session:
+            job = await CrawlJobService(session).fail_unless_finished(
+                UUID(crawl_job_id), soft_time_limit_message(settings)
+            )
+            if job is None:
+                return
+            logger.error(
+                "Job %s failed: %s", crawl_job_id, soft_time_limit_message(settings)
+            )
+            try:
+                await _maybe_enqueue_email_notification(session, job, False)
+            except Exception:
+                logger.warning(
+                    "Failed to enqueue email notification for job %s",
+                    crawl_job_id, exc_info=True,
+                )
+    finally:
+        await engine.dispose()
 
 
 async def _maybe_enqueue_callback(session, job) -> None:

@@ -35,6 +35,7 @@ async def _check_schedules() -> dict[str, int]:
     from app.models.enums import ScheduleType
     from app.models.schedule_config_link import ScheduleConfigLink
     from app.models.schedule_proxy_source_link import ScheduleProxySourceLink
+    from app.services.crawl_job_service import CrawlJobService
     from app.services.schedule_service import ScheduleService
 
     settings = get_settings()
@@ -103,18 +104,15 @@ async def _check_schedules() -> dict[str, int]:
                         # Crawl schedule
                         jobs = await service.trigger(schedule.id)
                         if jobs:
-                            # Enqueue each job to Celery
-                            from app.workers.tasks.scrape import run_crawl_job
-
-                            for job in jobs:
-                                run_crawl_job.apply_async(
-                                    args=[str(job.id)],
-                                    queue=job.queue,
-                                )
+                            # Enqueue each job to Celery; a job whose task
+                            # can't be sent is marked FAILED, not left QUEUED.
+                            failed = await CrawlJobService(session).dispatch_many(
+                                jobs
+                            )
                             triggered += 1
                             logger.info(
-                                "Schedule '%s' triggered: %d jobs",
-                                schedule.name, len(jobs),
+                                "Schedule '%s' triggered: %d jobs (%d failed to enqueue)",
+                                schedule.name, len(jobs), len(failed),
                             )
                 except Exception:
                     logger.exception(

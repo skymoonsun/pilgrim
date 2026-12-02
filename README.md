@@ -320,6 +320,9 @@ All configuration is managed via environment variables. See [`.env.example`](.en
 | `LOG_LEVEL` | Logging level | `INFO` |
 | `CELERY_SOFT_TIME_LIMIT` | Task soft timeout (seconds) | `300` |
 | `CELERY_TIME_LIMIT` | Task hard timeout (seconds) | `360` |
+| `PILGRIM_STALE_RUNNING_GRACE_SECONDS` | Stale-job sweep fails `RUNNING` crawl jobs idle longer than `CELERY_TIME_LIMIT` + this | `300` |
+| `PILGRIM_STALE_QUEUED_MAX_AGE_SECONDS` | Stale-job sweep fails `QUEUED` crawl jobs older than this | `3600` |
+| `PILGRIM_STALE_JOB_SWEEP_INTERVAL_SECONDS` | How often beat runs the stale-job sweep | `300` |
 | `PILGRIM_AI_ENABLED` | Enable AI-powered features | `false` |
 | `PILGRIM_AUTH_MODE` | Auth gate (`read-open` / `strict`) | `read-open` |
 | `PILGRIM_JWT_SECRET` | JWT signing secret — ≥32 bytes enforced when set; unset → dev placeholder + startup warning (strict mode refuses to start on it) | dev placeholder (≥32 bytes) |
@@ -531,6 +534,13 @@ curl -X POST http://localhost:8000/api/v1/ai/suggest-proxy-source \
 | `pilgrim.proxy.fetch_proxy_source` | `maintenance` | Fetch and parse proxies from a source URL |
 | `pilgrim.proxy.validate_proxies` | `maintenance` | Test proxy connectivity against validation URLs |
 | `pilgrim.proxy.expire_proxies` | `maintenance` | Remove expired proxies (runs hourly via beat) |
+| `pilgrim.maintenance.fail_stale_jobs` | `maintenance` | Fail crawl jobs stuck `RUNNING` (idle past `CELERY_TIME_LIMIT` + grace: worker killed or lost) or `QUEUED` (older than max age: task lost) — every 5 min via beat |
+
+A crawl job never stays `RUNNING` or `QUEUED` for good: a Celery soft time
+limit fails it with `error_message` "Timed out: Celery soft time limit (…s)
+exceeded", a refused enqueue fails it with "Dispatch failed: …" (and
+`POST /api/v1/crawl/jobs` answers `503 JOB_DISPATCH_FAILED`), and
+`fail_stale_jobs` catches the rest.
 
 ## 📧 Email Notifications
 

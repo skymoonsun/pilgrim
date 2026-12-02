@@ -24,6 +24,7 @@ from app.schemas.schedule import (
     ScheduleUrlResponse,
 )
 from app.services.callback_service import CallbackService
+from app.services.crawl_job_service import CrawlJobService
 from app.services.email_notification_service import EmailNotificationService
 from app.services.schedule_service import ScheduleService
 
@@ -102,8 +103,10 @@ async def trigger_schedule(
     session: AsyncSession = Depends(get_async_session),
 ) -> dict:
     """Manually trigger — creates jobs for crawl schedules or enqueues
-    fetch+validate tasks for proxy_source schedules."""
-    from app.workers.tasks.scrape import run_crawl_job
+    fetch+validate tasks for proxy_source schedules.
+
+    A crawl job whose task can't be enqueued is marked FAILED (its id is
+    still listed in ``job_ids``)."""
     from app.workers.tasks.proxy import fetch_proxy_source, validate_proxies
 
     service = ScheduleService(session)
@@ -135,12 +138,8 @@ async def trigger_schedule(
     # Crawl schedule
     jobs = await service.trigger(schedule_id)
 
-    # Enqueue each job to Celery
-    for job in jobs:
-        run_crawl_job.apply_async(
-            args=[str(job.id)],
-            queue=job.queue,
-        )
+    # Enqueue each job to Celery (failed sends → job FAILED)
+    await CrawlJobService(session).dispatch_many(jobs)
 
     return {
         "schedule_id": str(schedule_id),

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Collection
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, cast
@@ -26,7 +27,10 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.models.crawl_config import CrawlConfiguration
+from app.models.crawl_job import CrawlJob
 from app.models.enums import (
+    CrawlJobStatus,
     ProxyFormatType,
     ProxyHealthStatus,
     ProxyProtocol,
@@ -34,6 +38,7 @@ from app.models.enums import (
 )
 from app.models.proxy_source_config import ProxySourceConfig
 from app.models.valid_proxy import ValidProxy
+from app.services.crawl_job_service import CrawlJobService
 from app.services.proxy_rotation import (
     ProxyRotationReport,
     fetch_with_proxy_rotation,
@@ -443,5 +448,75 @@ async def test_two_proxy_rotation_sequence_on_real_postgres(
             delete(ValidProxy).where(
                 ValidProxy.id.in_([_pid(p) for p in proxies])
             )
+        )
+        await pg_session.commit()
+
+
+# ── Stale crawl-job sweep ────────────────────────────────────────────
+#
+# ``fail_stale_jobs`` is one conditional ``UPDATE … RETURNING`` per status:
+# enum *names* in the WHERE/SET clauses and timestamptz cutoffs, which
+# SQLite (VARCHAR enums, text timestamps) can't vouch for.  Rows are dated
+# in 2000 and ``now`` is pinned there, so the sweep can only reach this
+# test's rows even on a database with real jobs.
+
+
+async def test_stale_job_sweep_on_real_postgres(pg_session: AsyncSession) -> None:
+    now = datetime(2000, 1, 1, 12, 0, tzinfo=UTC)
+    config = CrawlConfiguration(name=f"stale-sweep-{uuid4().hex[:10]}")
+    pg_session.add(config)
+    await pg_session.flush()
+
+    def job(status: CrawlJobStatus, age: timedelta) -> CrawlJob:
+        return CrawlJob(
+            crawl_configuration_id=config.id,
+            target_url="https://example.com/stale",
+            status=status,
+            created_at=now - age,
+            updated_at=now - age,
+            started_at=now - age if status == CrawlJobStatus.RUNNING else None,
+        )
+
+    dead = job(CrawlJobStatus.RUNNING, timedelta(hours=2))
+    alive = job(CrawlJobStatus.RUNNING, timedelta(minutes=5))
+    stranded = job(CrawlJobStatus.QUEUED, timedelta(hours=2))
+    waiting = job(CrawlJobStatus.QUEUED, timedelta(minutes=10))
+    pg_session.add_all([dead, alive, stranded, waiting])
+    await pg_session.commit()
+    ids = {name: cast(UUID, row.id) for name, row in {
+        "dead": dead, "alive": alive, "stranded": stranded, "waiting": waiting,
+    }.items()}
+    try:
+        sweep = await CrawlJobService(pg_session).fail_stale_jobs(
+            running_max_age=timedelta(seconds=660),
+            queued_max_age=timedelta(hours=1),
+            now=now,
+        )
+
+        assert sweep.running == [ids["dead"]]
+        assert sweep.queued == [ids["stranded"]]
+        rows = {
+            row.id: row
+            for row in (
+                await pg_session.execute(
+                    select(
+                        CrawlJob.id,
+                        CrawlJob.status,
+                        CrawlJob.error_message,
+                        CrawlJob.finished_at,
+                    ).where(CrawlJob.id.in_(ids.values()))
+                )
+            ).all()
+        }
+        for failed in ("dead", "stranded"):
+            assert rows[ids[failed]].status == CrawlJobStatus.FAILED
+            assert rows[ids[failed]].error_message.startswith("Timed out")
+            assert rows[ids[failed]].finished_at is not None
+        assert rows[ids["alive"]].status == CrawlJobStatus.RUNNING
+        assert rows[ids["waiting"]].status == CrawlJobStatus.QUEUED
+    finally:
+        # crawl_jobs.crawl_configuration_id cascades on delete.
+        await pg_session.execute(
+            delete(CrawlConfiguration).where(CrawlConfiguration.id == config.id)
         )
         await pg_session.commit()

@@ -14,7 +14,6 @@ from app.schemas.crawl import (
     CrawlJobResultResponse,
 )
 from app.services.crawl_job_service import CrawlJobService
-from app.workers.tasks.scrape import run_crawl_job
 
 router = APIRouter()
 
@@ -46,16 +45,12 @@ async def enqueue_crawl_job(
     """Create a crawl job row and enqueue a Celery task.
 
     The actual scraping runs asynchronously in a worker process.
-    Poll ``GET /api/v1/crawl/jobs/{id}`` for status.
+    Poll ``GET /api/v1/crawl/jobs/{id}`` for status.  When the task can't
+    be enqueued (broker down) the job is marked FAILED and the call
+    answers 503 ``JOB_DISPATCH_FAILED``.
     """
     service = CrawlJobService(session)
     job = await service.create_and_enqueue(body)
-
-    # Dispatch to Celery
-    run_crawl_job.apply_async(
-        args=[str(job.id)],
-        queue=body.queue or "crawl_default",
-    )
 
     return {"crawl_job_id": str(job.id), "status": "queued"}
 

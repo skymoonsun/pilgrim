@@ -19,6 +19,7 @@ celery_app = Celery(
         "app.workers.tasks.callback",
         "app.workers.tasks.email_notification",
         "app.workers.tasks.proxy",
+        "app.workers.tasks.maintenance",
     ],
 )
 
@@ -61,6 +62,12 @@ celery_app.conf.update(
         "expire-proxies-every-hour": {
             "task": "pilgrim.proxy.expire_proxies",
             "schedule": 3600.0,  # every hour
+        },
+        # Backstop for crawl jobs stuck RUNNING (worker killed) or QUEUED
+        # (task lost) — see app.workers.tasks.maintenance.
+        "fail-stale-crawl-jobs": {
+            "task": "pilgrim.maintenance.fail_stale_jobs",
+            "schedule": float(settings.stale_job_sweep_interval_seconds),
         },
     },
 )
