@@ -454,7 +454,7 @@ Callback transforms HN extraction data into:
 | `crawl_high` | Time-sensitive, user-triggered |
 | `crawl_default` | Routine scheduled jobs |
 | `crawl_low` | Backfill, bulk jobs |
-| `maintenance` | check_schedules, send_callback |
+| `maintenance` | check_schedules, send_callback, fail_stale_jobs |
 
 ### Polling vs Dynamic Beat
 

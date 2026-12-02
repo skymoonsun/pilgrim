@@ -73,6 +73,28 @@ class Settings(BaseSettings):
         validation_alias="CELERY_TIME_LIMIT",
     )
 
+    # ── Stale crawl-job sweep (``pilgrim.maintenance.fail_stale_jobs``) ──
+    # A worker killed by the hard time limit, OOM or a restart leaves its
+    # job RUNNING; a lost or failed dispatch leaves it QUEUED.  Beat runs
+    # the sweep every ``interval`` seconds and fails RUNNING rows idle for
+    # longer than CELERY_TIME_LIMIT + ``grace`` and QUEUED rows older than
+    # ``queued max age``.
+    stale_running_grace_seconds: int = Field(
+        default=300,
+        ge=0,
+        validation_alias="PILGRIM_STALE_RUNNING_GRACE_SECONDS",
+    )
+    stale_queued_max_age_seconds: int = Field(
+        default=3600,
+        ge=60,
+        validation_alias="PILGRIM_STALE_QUEUED_MAX_AGE_SECONDS",
+    )
+    stale_job_sweep_interval_seconds: int = Field(
+        default=300,
+        ge=30,
+        validation_alias="PILGRIM_STALE_JOB_SWEEP_INTERVAL_SECONDS",
+    )
+
     # ── Auth ─────────────────────────────────────────────────────
     # read-open: GET/HEAD/OPTIONS stay public (local single-user setup);
     # mutations require a bearer token.  strict: *all* endpoints (except

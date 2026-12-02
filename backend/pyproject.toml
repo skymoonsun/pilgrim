@@ -94,6 +94,12 @@ module = ["scrapling.*", "curl_cffi.*"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]
+# billiard (Celery's pool) has no type stubs; tests raise its
+# SoftTimeLimitExceeded the way the pool child's SIGUSR1 handler does.
+module = ["billiard.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # passlib has no type stubs; it is only imported by app.core.security
 # (covered by the app.* tolerance below), never directly by tests.
 module = ["passlib.*"]

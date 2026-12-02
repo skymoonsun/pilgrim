@@ -1,13 +1,18 @@
 """Service for creating and managing crawl jobs."""
 
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     ConfigNotFoundError,
+    JobDispatchError,
     JobNotFoundError,
     JobResultNotFoundError,
 )
@@ -20,6 +25,14 @@ from app.schemas.crawl import CrawlJobCreate
 TERMINAL_STATUSES = {CrawlJobStatus.SUCCEEDED, CrawlJobStatus.FAILED, CrawlJobStatus.CANCELLED}
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class StaleJobSweep:
+    """Ids of the jobs one ``fail_stale_jobs`` call moved to FAILED."""
+
+    running: list[UUID] = field(default_factory=list)
+    queued: list[UUID] = field(default_factory=list)
 
 
 class CrawlJobService:
@@ -44,9 +57,11 @@ class CrawlJobService:
         return list(result.scalars().all()), total
 
     async def create_and_enqueue(self, data: CrawlJobCreate) -> CrawlJob:
-        """Create a job row ready for Celery enqueueing.
+        """Create a QUEUED job row and hand it to Celery.
 
         Validates that the referenced config exists before persisting.
+        Raises ``JobDispatchError`` (the row is then FAILED) when the
+        task can't be sent.
         """
         # Verify config exists
         result = await self.session.execute(
@@ -70,7 +85,115 @@ class CrawlJobService:
         await self.session.commit()
         await self.session.refresh(job)
         logger.info("Created crawl job: %s for url %s", job.id, job.target_url)
+        await self.dispatch(job)
         return job
+
+    async def dispatch(self, job: CrawlJob) -> None:
+        """Send *job*'s ``run_crawl_job`` task to its queue.
+
+        The row is already committed as QUEUED, so a refused send must not
+        leave it there (nothing would ever pick it up): the job is marked
+        FAILED and ``JobDispatchError`` is raised.
+        """
+        from app.workers.tasks.scrape import run_crawl_job
+
+        try:
+            run_crawl_job.apply_async(args=[str(job.id)], queue=job.queue)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            logger.error("Dispatch of crawl job %s failed: %s", job.id, reason)
+            await self.update_status(
+                job.id,
+                CrawlJobStatus.FAILED,
+                error_message=f"Dispatch failed: could not enqueue the Celery task ({reason})",
+            )
+            raise JobDispatchError(str(job.id), reason) from exc
+
+    async def dispatch_many(self, jobs: Sequence[CrawlJob]) -> list[CrawlJob]:
+        """``dispatch`` every job; return the ones that failed to send.
+
+        Failed jobs are already marked FAILED; the rest are still tried.
+        """
+        failed: list[CrawlJob] = []
+        for job in jobs:
+            try:
+                await self.dispatch(job)
+            except JobDispatchError:
+                failed.append(job)
+        return failed
+
+    async def fail_unless_finished(
+        self, job_id: UUID, error_message: str
+    ) -> CrawlJob | None:
+        """Mark the job FAILED unless it already reached a terminal status.
+
+        Returns the job when this call failed it, ``None`` otherwise.
+        """
+        job = await self.get_by_id(job_id)
+        if job.status in TERMINAL_STATUSES:
+            return None
+        return await self.update_status(
+            job.id, CrawlJobStatus.FAILED, error_message=error_message
+        )
+
+    async def fail_stale_jobs(
+        self,
+        *,
+        running_max_age: timedelta,
+        queued_max_age: timedelta,
+        now: datetime | None = None,
+    ) -> StaleJobSweep:
+        """Fail jobs that no worker can still be working on.
+
+        - RUNNING rows whose ``updated_at`` is older than *running_max_age*.
+          Every attempt (autoretries included) bumps ``updated_at`` when it
+          flips the row to RUNNING, and no attempt outlives Celery's hard
+          time limit, so such a row's worker was killed or lost.
+          ``started_at`` is kept from the first attempt and can't be used.
+        - QUEUED rows created more than *queued_max_age* ago: the task was
+          lost or never sent.
+
+        Each status is changed with one conditional UPDATE, so a job a
+        worker moves on in the meantime is left alone.
+        """
+        now = now or datetime.now(UTC)
+        running_secs = int(running_max_age.total_seconds())
+        queued_secs = int(queued_max_age.total_seconds())
+        running = await self._fail_where(
+            CrawlJob.status == CrawlJobStatus.RUNNING,
+            CrawlJob.updated_at < now - running_max_age,
+            error_message=(
+                f"Timed out: still RUNNING with no update for over "
+                f"{running_secs}s (past the Celery hard time limit); the "
+                "worker was killed or lost. Failed by the stale-job sweep."
+            ),
+        )
+        queued = await self._fail_where(
+            CrawlJob.status == CrawlJobStatus.QUEUED,
+            CrawlJob.created_at < now - queued_max_age,
+            error_message=(
+                f"Timed out: still QUEUED {queued_secs}s after creation; no "
+                "worker picked the task up (lost or never sent). Failed by "
+                "the stale-job sweep."
+            ),
+        )
+        await self.session.commit()
+        return StaleJobSweep(running=running, queued=queued)
+
+    async def _fail_where(self, *conditions: Any, error_message: str) -> list[UUID]:
+        result = await self.session.execute(
+            update(CrawlJob)
+            .where(*conditions)
+            .values(
+                status=CrawlJobStatus.FAILED,
+                error_message=error_message,
+                finished_at=func.coalesce(CrawlJob.finished_at, func.now()),
+                updated_at=func.now(),
+            )
+            .returning(CrawlJob.id)
+            .execution_options(synchronize_session=False)
+        )
+        return list(result.scalars().all())
 
     async def get_by_id(self, job_id: UUID) -> CrawlJob:
         """Get job by ID or raise ``JobNotFoundError``."""

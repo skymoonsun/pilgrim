@@ -44,6 +44,16 @@ class JobNotFoundError(AppException):
         )
 
 
+class JobDispatchError(AppException):
+    """Raised when a crawl job row exists but its Celery task could not be sent."""
+
+    def __init__(self, job_id: str, reason: str) -> None:
+        super().__init__(
+            f"CrawlJob {job_id} could not be enqueued: {reason}",
+            "JOB_DISPATCH_FAILED",
+        )
+
+
 class CrawlingError(AppException):
     """Raised when a crawling operation fails."""
 
