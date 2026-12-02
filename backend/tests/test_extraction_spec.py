@@ -12,6 +12,7 @@ under the hood — no Scrapling, no network):
 - ``multiple`` list semantics and error isolation per field.
 """
 
+import base64
 import re
 from typing import Any
 
@@ -567,3 +568,35 @@ class TestNoPseudoLeakage:
         )
         assert result["price"] == "129.90"
         assert "<span" not in result["price"]
+
+
+class _RawResponse:
+    def __init__(self, body: Any, headers: dict[str, str] | None = None) -> None:
+        self.body = body
+        self.headers = headers or {}
+
+
+class TestRawBody:
+    def test_raw_body_returns_base64_of_the_exact_bytes(self) -> None:
+        body = b'<?xml version="1.0" encoding="ISO-8859-9"?><rss>\xfe</rss>'
+        response = _RawResponse(body, {"Content-Type": "application/rss+xml"})
+        result = extract_data(response, {"raw_body": {"max_bytes": 2097152}})
+        assert base64.b64decode(result["body_b64"]) == body
+        assert result["bytes"] == len(body)
+        assert result["content_type"] == "application/rss+xml"
+
+    def test_raw_body_content_type_is_none_when_absent(self) -> None:
+        result = extract_data(_RawResponse(b"x"), {"raw_body": {"max_bytes": 10}})
+        assert result["content_type"] is None
+
+    def test_raw_body_str_body_is_utf8_encoded(self) -> None:
+        result = extract_data(
+            _RawResponse("<rss>ğ</rss>"), {"raw_body": {"max_bytes": 100}}
+        )
+        assert base64.b64decode(result["body_b64"]) == "<rss>ğ</rss>".encode()
+
+    def test_raw_body_over_the_cap_returns_too_large_without_body(self) -> None:
+        result = extract_data(
+            _RawResponse(b"x" * 11), {"raw_body": {"max_bytes": 10}}
+        )
+        assert result == {"too_large": True, "bytes": 11}

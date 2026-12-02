@@ -114,3 +114,28 @@ class TestCrawlConfigUpdatePartial:
     def test_explicit_none_is_a_set_value(self) -> None:
         data = CrawlConfigUpdate(fetch_options=None)
         assert data.model_dump(exclude_unset=True) == {"fetch_options": None}
+
+
+class TestRawBodyExtractionSpec:
+    def test_raw_body_spec_is_valid(self) -> None:
+        spec = {"raw_body": {"max_bytes": 2097152}}
+        config = CrawlConfigCreate(name="feed", extraction_spec=spec)
+        assert config.extraction_spec == spec
+
+    def test_raw_body_with_fields_is_rejected(self) -> None:
+        spec = {"raw_body": {"max_bytes": 10}, "fields": {"t": {"selector": "h1"}}}
+        with pytest.raises(ValidationError):
+            CrawlConfigCreate(name="feed", extraction_spec=spec)
+        with pytest.raises(ValidationError):
+            CrawlConfigUpdate(extraction_spec=spec)
+
+    @pytest.mark.parametrize("bad", [0, -1, "10", 1.5, None, True])
+    def test_raw_body_max_bytes_must_be_a_positive_int(self, bad: object) -> None:
+        spec = {"raw_body": {"max_bytes": bad}}
+        with pytest.raises(ValidationError):
+            CrawlConfigCreate(name="feed", extraction_spec=spec)
+        with pytest.raises(ValidationError):
+            CrawlConfigUpdate(extraction_spec=spec)
+
+    def test_update_with_none_spec_stays_valid(self) -> None:
+        assert CrawlConfigUpdate(extraction_spec=None).extraction_spec is None

@@ -28,6 +28,17 @@ page.
   when absent or when no block matches.
 * ``multiple`` — if ``true`` return a list; otherwise first match only
 
+## Raw body mode
+
+```json
+{"raw_body": {"max_bytes": 2097152}}
+```
+
+Returns the response bytes unchanged as base64 (for feeds such as RSS/Atom
+that the caller parses itself): ``{"body_b64", "bytes", "content_type"}``,
+or ``{"too_large": True, "bytes": N}`` when the body exceeds ``max_bytes``.
+Cannot be combined with ``fields``.
+
 ## CSS pseudo-elements
 
 Scrapling (like Scrapy) supports ``::text`` and ``::attr(name)`` pseudo-elements:
@@ -52,6 +63,7 @@ against the extracted structured data.
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 from dataclasses import dataclass, field as dataclass_field
@@ -231,6 +243,28 @@ class FieldResult:
     sample: str | None  # First extracted value truncated for display
 
 
+def _extract_raw_body(response: Any, options: dict) -> dict[str, Any]:
+    """Return the response body as base64, or ``too_large`` over the cap."""
+    body = getattr(response, "body", None)
+    if body is None:
+        body = b""
+    elif isinstance(body, str):
+        body = body.encode("utf-8")
+    size = len(body)
+    if size > int(options["max_bytes"]):
+        return {"too_large": True, "bytes": size}
+    content_type: str | None = None
+    for name, value in (getattr(response, "headers", None) or {}).items():
+        if str(name).lower() == "content-type":
+            content_type = str(value)
+            break
+    return {
+        "body_b64": base64.b64encode(bytes(body)).decode("ascii"),
+        "bytes": size,
+        "content_type": content_type,
+    }
+
+
 def extract_data(
     response: Any,
     extraction_spec: dict,
@@ -252,6 +286,9 @@ def extract_data(
     json_ld
         List of JSON-LD dicts for ``json_path`` resolution.
     """
+    if "raw_body" in extraction_spec:
+        return _extract_raw_body(response, extraction_spec["raw_body"])
+
     fields: dict[str, dict] = extraction_spec.get("fields", {})
     if not fields:
         logger.warning("extraction_spec has no 'fields' key — returning empty dict")
