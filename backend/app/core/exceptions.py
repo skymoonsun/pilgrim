@@ -24,6 +24,16 @@ class ConfigNotFoundError(AppException):
         )
 
 
+class JobResultNotFoundError(AppException):
+    """Raised when a crawl job has no stored result (yet)."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"CrawlJob {job_id} has no result",
+            "JOB_RESULT_NOT_FOUND",
+        )
+
+
 class JobNotFoundError(AppException):
     """Raised when a crawl job is not found."""
 

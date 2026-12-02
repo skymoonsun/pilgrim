@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 _STATUS_MAP: dict[str | None, int] = {
     "CONFIG_NOT_FOUND": status.HTTP_404_NOT_FOUND,
     "JOB_NOT_FOUND": status.HTTP_404_NOT_FOUND,
+    "JOB_RESULT_NOT_FOUND": status.HTTP_404_NOT_FOUND,
     "CRAWLING_ERROR": status.HTTP_502_BAD_GATEWAY,
     "RATE_LIMIT_EXCEEDED": status.HTTP_429_TOO_MANY_REQUESTS,
     "EXTRACTION_ERROR": status.HTTP_422_UNPROCESSABLE_ENTITY,

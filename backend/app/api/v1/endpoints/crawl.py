@@ -7,7 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_async_session
 from app.core.rate_limit import rate_limit_scope
-from app.schemas.crawl import CrawlJobCreate, CrawlJobListResponse, CrawlJobResponse
+from app.schemas.crawl import (
+    CrawlJobCreate,
+    CrawlJobListResponse,
+    CrawlJobResponse,
+    CrawlJobResultResponse,
+)
 from app.services.crawl_job_service import CrawlJobService
 from app.workers.tasks.scrape import run_crawl_job
 
@@ -64,3 +69,14 @@ async def get_crawl_job(
     service = CrawlJobService(session)
     job = await service.get_by_id(job_id)
     return CrawlJobResponse.model_validate(job)
+
+
+@router.get("/jobs/{job_id}/result", response_model=CrawlJobResultResponse)
+async def get_crawl_job_result(
+    job_id: UUID = Path(..., description="Crawl job UUID"),
+    session: AsyncSession = Depends(get_async_session),
+) -> CrawlJobResultResponse:
+    """Get the stored extraction result of a crawl job (404 until it has one)."""
+    service = CrawlJobService(session)
+    result = await service.get_result(job_id)
+    return CrawlJobResultResponse.model_validate(result)

@@ -6,9 +6,14 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConfigNotFoundError, JobNotFoundError
+from app.core.exceptions import (
+    ConfigNotFoundError,
+    JobNotFoundError,
+    JobResultNotFoundError,
+)
 from app.models.crawl_config import CrawlConfiguration
 from app.models.crawl_job import CrawlJob
+from app.models.crawl_job_result import CrawlJobResult
 from app.models.enums import CrawlJobStatus
 from app.schemas.crawl import CrawlJobCreate
 
@@ -76,6 +81,24 @@ class CrawlJobService:
         if job is None:
             raise JobNotFoundError(str(job_id))
         return job
+
+    async def get_result(self, job_id: UUID) -> CrawlJobResult:
+        """Latest stored result of a job.
+
+        Raises ``JobNotFoundError`` for an unknown job and
+        ``JobResultNotFoundError`` while the job has no result yet.
+        """
+        await self.get_by_id(job_id)
+        result = await self.session.execute(
+            select(CrawlJobResult)
+            .where(CrawlJobResult.crawl_job_id == job_id)
+            .order_by(CrawlJobResult.created_at.desc())
+            .limit(1)
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            raise JobResultNotFoundError(str(job_id))
+        return row
 
     async def update_status(
         self,

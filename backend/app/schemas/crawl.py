@@ -81,6 +81,18 @@ class CrawlJobResponse(BaseModel):
     updated_at: datetime
 
 
+class CrawlJobResultResponse(BaseModel):
+    """Stored extraction result of a crawl job (payload as persisted)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    crawl_job_id: UUID
+    source_url: str
+    http_status: int | None
+    payload: dict | list | None
+    created_at: datetime
+
+
 class CrawlJobListResponse(BaseModel):
     """Paginated crawl job list."""
 
