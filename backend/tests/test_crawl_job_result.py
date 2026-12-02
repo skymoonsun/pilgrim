@@ -1,6 +1,7 @@
 """GET /api/v1/crawl/jobs/{id}/result — stored result of a crawl job."""
 
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -78,16 +79,39 @@ async def test_result_of_a_finished_job(
     assert body["created_at"]
 
 
+async def test_result_returns_the_latest_of_several(
+    client: AsyncClient, db_session: AsyncSession, job: CrawlJob
+) -> None:
+    for day, http_status in ((1, 500), (3, 200), (2, 503)):
+        db_session.add(
+            CrawlJobResult(
+                crawl_job_id=job.id,
+                source_url="https://example.com/feed",
+                http_status=http_status,
+                payload={"day": day},
+                created_at=datetime(2026, 12, day, tzinfo=UTC),
+            )
+        )
+    await db_session.commit()
+
+    resp = await client.get(f"/api/v1/crawl/jobs/{job.id}/result")
+
+    assert resp.status_code == 200
+    assert resp.json()["payload"] == {"day": 3}
+
+
 async def test_result_404_while_the_job_has_none(
     client: AsyncClient, job: CrawlJob
 ) -> None:
     resp = await client.get(f"/api/v1/crawl/jobs/{job.id}/result")
     assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "JOB_RESULT_NOT_FOUND"
 
 
 async def test_result_404_for_an_unknown_job(client: AsyncClient) -> None:
     resp = await client.get(f"/api/v1/crawl/jobs/{uuid4()}/result")
     assert resp.status_code == 404
+    assert resp.json()["error"]["code"] == "JOB_NOT_FOUND"
 
 
 async def test_result_needs_auth_in_strict_mode(

@@ -92,7 +92,7 @@ class CrawlJobService:
         result = await self.session.execute(
             select(CrawlJobResult)
             .where(CrawlJobResult.crawl_job_id == job_id)
-            .order_by(CrawlJobResult.created_at.desc())
+            .order_by(CrawlJobResult.created_at.desc(), CrawlJobResult.id.desc())
             .limit(1)
         )
         row = result.scalar_one_or_none()
