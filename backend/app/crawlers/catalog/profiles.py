@@ -330,10 +330,19 @@ def parse_foxngame(url: str, html: str) -> list[CatalogProduct]:
     return rows
 
 
+_TIRINITI_ACCOUNT = re.compile(
+    r"giri[şs] bilgileri|hesab[ıi] sat[ıi]n alma|[çc]evrimd[ıi][şs][ıi] mod|offline", re.I
+)
+
+
 def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
     page = read_page(url, html)
     out = base_product(page, currency="TRY")
     title = out.title or ""
+    description = str((page.product or {}).get("description") or "")
+    if _TIRINITI_ACCOUNT.search(description):
+        # "Giriş bilgileri hesabınızda görünür": an offline Steam account.
+        out.rejected("not a key (account or service)")
     drm = drm_from_text(title)
     region = None
     if re.search(r"T[üu]rkiye'de etkinle[şs]tirilebilir", page.text):
@@ -347,9 +356,19 @@ def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
 # ── foreign stores (EUR / USD) ─────────────────────────────────────────
 
 
+#: The birth-date form as the page itself; product pages carry the same form
+#: only as a hidden popup (``data-popup="1"``).
+_GAMERSGATE_AGE_PAGE = re.compile(r'id="check-age-form"\s+data-popup=""')
+
+
 def parse_gamersgate(url: str, html: str) -> list[CatalogProduct]:
     page = read_page(url, html)
     out = base_product(page, currency="EUR")
+    if _GAMERSGATE_AGE_PAGE.search(html):
+        # Mature games show a birth-date form instead of the product; the
+        # crawler does not fill it in, so the page has no price for us.
+        out.skip = None
+        out.rejected("age check page (no price shown)")
     text = page.text
     drm = drm_from_text(_label(text, "DRM"))
     platform = _label(text, "Platform") or ""
@@ -401,6 +420,8 @@ def parse_dlgamer(url: str, html: str) -> list[CatalogProduct]:
             region = region_word(where.group(1)) or codes_to_region(
                 country_names_to_codes(words)
             )
+    if (_label(text, "Downloadable content") or "").lower() == "yes":
+        out.product_type = "dlc"
     return [_finish(out, drm=drm, region=region)]
 
 
@@ -521,9 +542,11 @@ _STORE_WORDS = (
     r"Steam|Epic Games|Epic|EA App|Origin|Ubisoft Connect|Uplay|GOG|Rockstar|"
     r"Battle\.net|Microsoft Store|Xbox Live|Xbox|PSN|PlayStation Network|Nintendo eShop"
 )
-#: Royal's tail: "… EU PC Steam CD Key" / "… ASIA Steam Gift".
+#: Royal's tail: "… EU PC Steam CD Key" / "… ASIA Steam Gift" /
+#: "… EU PC Steam Altergift" / "… Steam Account".
 _SHOPIFY_KEY_TAIL = re.compile(
-    r"\s+(?:(?:" + _STORE_WORDS + r")\s+)?(?:CD\s*)?(?:Key|Gift|Code)\b.*$", re.I
+    r"\s+(?:(?:" + _STORE_WORDS + r")\s+)?(?:CD\s*)?(?:Key|Gift|Altergift|Code|Account)\b.*$",
+    re.I,
 )
 #: Premium's head: "PEAK Steam (PC)".
 _SHOPIFY_PAREN_PLATFORM = re.compile(
@@ -579,8 +602,11 @@ def shopify_products(product: dict[str, Any], base_url: str, *, currency: str) -
         out.rejected("no price")
     if out.original_price is not None and out.price is not None and out.original_price <= out.price:
         out.original_price = None
-    if re.search(r"\bgift\b", title, re.I):
+    if re.search(r"\b(?:alter)?gift\b", title, re.I):
         out.offer_type = "gift"
+    if re.search(r"\baccount\b", title, re.I):
+        out.offer_type = "account"
+        out.rejected("not a key (account or service)")
 
     # "PEAK Steam (PC) - Steam CD Key - GLOBAL" (Premium) or
     # "Pikuniku EU PC Steam CD Key" (Royal).

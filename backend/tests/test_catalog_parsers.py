@@ -329,6 +329,10 @@ def shopify(title: str, *, kind: str = "Games", price: str = "3.61", tags=()) ->
          "region unknown or not sold here"),
         ("royalcdkeys", "Homeworld Remastered Collection ASIA Steam Gift", "Games",
          "Homeworld Remastered Collection", None, "steam", "region unknown or not sold here"),
+        ("royalcdkeys", "THE GAME OF LIFE 2 EU PC Steam Altergift", "Games",
+         "THE GAME OF LIFE 2", "EU", "steam", None),
+        ("royalcdkeys", "Spelunky 2 Steam Account", "Games", None, None, None,
+         "not a key (account or service)"),
         ("premiumcdkeys", "PEAK Steam (PC) - Steam CD Key - GLOBAL", "Steam Games", "PEAK", "GLOBAL", "steam", None),
         ("premiumcdkeys", "Tales of Berseria Steam (PC) - Steam CD Key - EUROPE", "Steam Games",
          "Tales of Berseria", "EU", "steam", None),
@@ -354,3 +358,41 @@ def test_fetch_result_text_handles_declared_charset_and_gzip():
     assert FetchResult("u", 200, "Öğrenci".encode("cp1254"), encoding="windows-1254").text() == "Öğrenci"
     assert FetchResult("u", 200, gzip.compress(b"<urlset/>")).text() == "<urlset/>"
     assert FetchResult("u", 200, b"\xff", encoding="no-such-charset").text() == "�"
+
+
+def test_royal_altergift_is_a_gift():
+    profile = PROFILES["royalcdkeys"]
+    [p] = profile.parse_shopify(shopify("THE GAME OF LIFE 2 EU PC Steam Altergift"), profile.base_url)
+    assert (p.offer_type, p.region) == ("gift", "EU")
+
+
+def test_gamersgate_age_check_page_is_told_apart_from_its_popup():
+    product = ld({"@type": "Product", "name": "Solar Ash",
+                  "offers": {"price": "36.99", "priceCurrency": "EUR", "availability": "InStock"}})
+    popup = '<form action="/checkage/" method="POST" class="check-age-form" id="check-age-form" data-popup="1">'
+    page = product + popup + (
+        "<dt>DRM</dt><dd>Steam</dd><p>Activates in Germany</p>"
+        f"<dt>Regions</dt><dd>{EU_LIST}</dd><p>end</p>"
+    )
+    assert parse("gamersgate", page).skip is None
+    gate = '<h1>Planet Assault</h1><form action="/checkage/" method="POST" class="check-age-form" id="check-age-form" data-popup="">'
+    assert parse("gamersgate", gate).skip == "age check page (no price shown)"
+
+
+def test_tiriniti_offline_account_is_not_a_key():
+    html = crumbs("Ana Sayfa", "Tüm Oyunlar", "Home Sweet Home") + ld(
+        {"@type": "Product", "name": "Home Sweet Home",
+         "description": "Home Sweet Home anında teslim. Ödeme onaylanınca giriş bilgileri hesabınızda görünür.",
+         "offers": [{"@type": "Offer", "priceSpecification": [{"price": "149.00", "priceCurrency": "TRY"}]}]}
+    )
+    assert parse("tiriniti", html).skip == "not a key (account or service)"
+
+
+def test_dlgamer_downloadable_content_is_dlc():
+    html = ld({"@type": "Product", "name": "New Cycle - Supporter Pack",
+               "offers": {"price": "9.99", "priceCurrency": "EUR", "availability": "InStock"}}) + (
+        "<p>Can be activated worldwide</p><span>Activation:</span><span>Steam</span>"
+        "<dt>Downloadable content</dt><dd>Yes</dd><dt>Release date</dt>"
+    )
+    p = parse("dlgamer", html)
+    assert (p.skip, p.product_type) == (None, "dlc")
