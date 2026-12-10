@@ -3,6 +3,7 @@
 from app.models.base import Base, TimestampMixin, UUIDMixin
 from app.models.enums import (
     CallbackMethod,
+    CatalogRunStatus,
     CrawlJobStatus,
     ProxyFormatType,
     ProxyHealthStatus,
@@ -27,6 +28,7 @@ from app.models.valid_proxy import ValidProxy
 from app.models.proxy_fetch_log import ProxyFetchLog
 from app.models.proxy_validation_log import ProxyValidationLog
 from app.models.proxy_url_check_log import ProxyUrlCheckLog
+from app.models.catalog import CatalogItem, CatalogPage, CatalogRun, CatalogSource
 from app.models.seed_version import SeedVersion
 from app.models.user import User
 
@@ -59,5 +61,10 @@ __all__ = [
     "ProxyValidationLog",
     "ProxyUrlCheckLog",
     "SeedVersion",
+    "CatalogSource",
+    "CatalogRun",
+    "CatalogPage",
+    "CatalogItem",
+    "CatalogRunStatus",
     "User",
 ]

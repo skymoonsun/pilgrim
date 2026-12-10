@@ -323,6 +323,11 @@ All configuration is managed via environment variables. See [`.env.example`](.en
 | `PILGRIM_STALE_RUNNING_GRACE_SECONDS` | Stale-job sweep fails `RUNNING` crawl jobs idle longer than `CELERY_TIME_LIMIT` + this | `300` |
 | `PILGRIM_STALE_QUEUED_MAX_AGE_SECONDS` | Stale-job sweep fails `QUEUED` crawl jobs older than this | `3600` |
 | `PILGRIM_STALE_JOB_SWEEP_INTERVAL_SECONDS` | How often beat runs the stale-job sweep | `300` |
+| `PILGRIM_CATALOG_TICK_SECONDS` | Time slice of one store-catalog tick (stores advance in parallel inside it) | `240` |
+| `PILGRIM_CATALOG_FEED_DIR` | Where catalog feed files are written (`<dir>/<slug>/<slug>-<UTC stamp>.json`) | `/data/catalog-feeds` |
+| `PILGRIM_CATALOG_FEED_KEEP` | Feed files kept per store | `3` |
+| `PILGRIM_CATALOG_FEED_REFRESH_MINUTES` | During a run, the feed is rewritten this often | `60` |
+| `PILGRIM_CATALOG_FEED_HOST_DIR` | (compose) host folder mounted at the feed dir | `./data/catalog-feeds` |
 | `PILGRIM_AI_ENABLED` | Enable AI-powered features | `false` |
 | `PILGRIM_AUTH_MODE` | Auth gate (`read-open` / `strict`) | `read-open` |
 | `PILGRIM_JWT_SECRET` | JWT signing secret — ≥32 bytes enforced when set; unset → dev placeholder + startup warning (strict mode refuses to start on it) | dev placeholder (≥32 bytes) |
@@ -535,12 +540,39 @@ curl -X POST http://localhost:8000/api/v1/ai/suggest-proxy-source \
 | `pilgrim.proxy.validate_proxies` | `maintenance` | Test proxy connectivity against validation URLs |
 | `pilgrim.proxy.expire_proxies` | `maintenance` | Remove expired proxies (runs hourly via beat) |
 | `pilgrim.maintenance.fail_stale_jobs` | `maintenance` | Fail crawl jobs stuck `RUNNING` (idle past `CELERY_TIME_LIMIT` + grace: worker killed or lost) or `QUEUED` (older than max age: task lost) — every 5 min via beat |
+| `pilgrim.catalog.tick` | `catalog` | Store catalog crawls: start due runs, crawl pages for one time slice, write price feeds — every minute via beat, own `catalog-worker` |
 
 A crawl job never stays `RUNNING` or `QUEUED` for good: a Celery soft time
 limit fails it with `error_message` "Timed out: Celery soft time limit (…s)
 exceeded", a refused enqueue fails it with "Dispatch failed: …" (and
 `POST /api/v1/crawl/jobs` answers `503 JOB_DISPATCH_FAILED`), and
 `fail_stale_jobs` catches the rest.
+
+## 🛒 Store catalog crawls
+
+Pilgrim crawls whole game-key shops (Klasgame, EpinSultan, Foxngame, Tiriniti,
+GamersGate, IndieGala, DLGamer, Instant Gaming, eTail, Playerland, RoyalCDKeys,
+PremiumCDKeys) and writes one JSON price feed per shop for keytickr to read.
+
+- Each shop has a code profile in `app/crawlers/catalog/profiles.py`: how
+  product pages are found (sitemaps, links, or Shopify `products.json`) and a
+  parser that reads price, currency, DRM, activation region and product type.
+  Offers the shop cannot sell everywhere we list (another market's key, an
+  account, a top-up, no price) are kept with a `skip` reason, not in the feed.
+- `pilgrim.catalog.tick` (beat, every minute, `catalog` queue) starts due runs
+  and crawls one page at a time per shop with the shop's delay. Repeated
+  refusals (403/429/503, challenge pages) pause the run for 30 min, and a run
+  that keeps getting refused fails — the crawler never tries to get around a
+  block.
+- Feeds: `$PILGRIM_CATALOG_FEED_DIR/<slug>/<slug>-<stamp>.json` with
+  `{"source", "store", "generated_at", "count", "items": [...]}`; only offers
+  read within the shop's TTL (72 h by default) that are in stock.
+- New shops start switched off. API (`/api/v1/catalog`): `GET /sources`,
+  `PATCH /sources/{slug}` (`active`, `interval_hours`, `delay_seconds`,
+  `item_ttl_hours`), `POST /sources/{slug}/run|cancel|feed`,
+  `GET /sources/{slug}/runs|items`.
+- Try a profile against the live shop without the database:
+  `docker compose exec catalog-worker python -m app.crawlers.catalog.probe dlgamer --pages 4`.
 
 ## 📧 Email Notifications
 

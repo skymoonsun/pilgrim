@@ -1,0 +1,356 @@
+"""Store catalog parsers: the page shapes each store serves (trimmed copies)."""
+
+import json
+from decimal import Decimal
+
+import pytest
+
+from app.crawlers.catalog.discovery import LinkDiscovery, page_links, sitemap_locs
+from app.crawlers.catalog.profiles import PROFILES, drm_from_text
+from app.crawlers.catalog.regions import (
+    codes_to_region,
+    country_names_to_codes,
+    region_word,
+)
+from app.crawlers.catalog.structured import ld_offers, nuxt_data, parse_price
+
+
+def ld(obj: dict) -> str:
+    return f'<script type="application/ld+json">{json.dumps(obj)}</script>'
+
+
+def crumbs(*names: str) -> str:
+    return ld(
+        {
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": i + 1, "name": n} for i, n in enumerate(names)
+            ],
+        }
+    )
+
+
+def parse(slug: str, html: str, url: str = "https://store.test/p/1"):
+    rows = PROFILES[slug].parse_page(url, html)
+    assert len(rows) == 1
+    return rows[0]
+
+
+# ── generic readers ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1.810,69 TL", Decimal("1810.69")),
+        ("€36.99", Decimal("36.99")),
+        ("2,114.44", Decimal("2114.44")),
+        ("₺2.114,44", Decimal("2114.44")),
+        ("175", Decimal("175.00")),
+        (68.99, Decimal("68.99")),
+        ("1.234.567", Decimal("1234567.00")),
+        ("abc", None),
+        (None, None),
+    ],
+)
+def test_parse_price(text, expected):
+    assert parse_price(text) == expected
+
+
+def test_offer_currency_from_price_specification_list():
+    offers = ld_offers(
+        {
+            "offers": [
+                {
+                    "@type": "Offer",
+                    "priceSpecification": [{"price": "420.00", "priceCurrency": "TRY"}],
+                    "availability": "https://schema.org/InStock",
+                }
+            ]
+        }
+    )
+    assert (offers[0].price, offers[0].currency, offers[0].in_stock) == (Decimal("420.00"), "TRY", True)
+
+
+def test_sitemap_index_and_urlset():
+    index = '<?xml version="1.0"?><sitemapindex><sitemap><loc>https://s.test/a.xml</loc></sitemap></sitemapindex>'
+    assert sitemap_locs(index) == (True, ["https://s.test/a.xml"])
+    urlset = "<urlset><url><loc>https://s.test/p?a=1&amp;b=2</loc></url></urlset>"
+    assert sitemap_locs(urlset) == (False, ["https://s.test/p?a=1&b=2"])
+
+
+def test_page_links_normalise_and_dedupe():
+    spec = LinkDiscovery(
+        start_urls=(),
+        product_pattern=r"^https://www\.instant-gaming\.com/en/\d+-[a-z0-9-]+/$",
+        normalise=(r"^(https://www\.instant-gaming\.com/en/\d+-[a-z0-9-]+/?)[?#].*$", r"\1"),
+    )
+    html = (
+        '<a href="/en/123-buy-game-pc/">x</a><a href="/en/123-buy-game-pc/?ref=x">y</a>'
+        '<a href="/en/search/">s</a>'
+    )
+    assert page_links(spec, "https://www.instant-gaming.com/en/", html) == [
+        "https://www.instant-gaming.com/en/123-buy-game-pc/"
+    ]
+
+
+def test_regions_follow_keytickr_rules():
+    eu = ["Austria", "Belgium", "Bulgaria", "Croatia", "Cyprus", "Czech Republic", "Denmark",
+          "Estonia", "Finland", "France", "Germany", "Greece", "Hungary", "Ireland", "Italy",
+          "Latvia", "Lithuania", "Luxembourg", "Malta", "Netherlands", "Poland", "Portugal",
+          "Romania", "Slovakia", "Slovenia", "Spain", "Sweden"]
+    assert codes_to_region(country_names_to_codes(eu)) == "EU"
+    assert codes_to_region(country_names_to_codes([*eu, "Turkey", "United States"])) == "GLOBAL"
+    assert codes_to_region(country_names_to_codes(eu[:-1])) is None
+    assert codes_to_region(country_names_to_codes(["Türkiye"])) == "TR"
+    assert region_word("(Europe)") == "EU"
+    assert region_word("Rest of World") is None
+
+
+def test_drm_from_text_prefers_launchers():
+    assert drm_from_text("Grand Theft Auto V Steam Key") == "steam"
+    assert drm_from_text("Xbox One | Xbox Series X/S") == "xbox"
+    assert drm_from_text("PlayStation Store") == "psn"
+    assert drm_from_text("Nintendo Switch") == "nintendo"
+    assert drm_from_text("DRM-free") is None
+
+
+def test_nuxt_data_unflattens_devalue_payload():
+    flat = [{"pinia": 1}, {"detail": 2}, {"product": 3}, {"name": 4, "countries": 5}, "Game", [6, 7], "de", "tr"]
+    html = f'<script type="application/json" id="__NUXT_DATA__">{json.dumps(flat)}</script>'
+    assert nuxt_data(html) == {"pinia": {"detail": {"product": {"name": "Game", "countries": ["de", "tr"]}}}}
+
+
+# ── Turkish stores ─────────────────────────────────────────────────────
+
+
+def test_klasgame_steam_key_is_tr():
+    html = ld(
+        {
+            "@type": "Product",
+            "name": "Shape Of The World Steam CD Key",
+            "sku": "133344",
+            "category": "Steam CD Key / Oyun Kodu",
+            "offers": {"@type": "Offer", "price": "53.25", "priceCurrency": "TRY",
+                       "availability": "https://schema.org/InStock"},
+        }
+    ) + "<p>Bu ürün Epin kodu olarak otomatik teslim edilmektedir. Steam Türkiye hesaplarında aktive edilebilir.</p>"
+    p = parse("klasgame", html)
+    assert p.skip is None
+    assert (p.name, p.price, p.currency, p.drm, p.region) == ("Shape Of The World", Decimal("53.25"), "TRY", "steam", "TR")
+
+
+def test_klasgame_xbox_sg_is_skipped():
+    html = ld({"@type": "Product", "name": "Dead Rising 2 (Xbox Games SG)", "category": "Xbox Games SG",
+               "offers": {"price": "148", "priceCurrency": "TRY"}})
+    assert parse("klasgame", html).skip.startswith("category")
+
+
+def test_epinsultan_game_key_uses_english_brand_and_region():
+    html = crumbs("Anasayfa", "Steam", "Steam Oyunları", "Cities", "Cities: Skylines Deluxe Sürüm (Global)") + ld(
+        {
+            "@type": "Product",
+            "name": "Cities: Skylines Deluxe Sürüm (Global)",
+            "brand": {"@type": "Brand", "name": "Cities: Skylines Deluxe Edition"},
+            "sku": "2081",
+            "offers": {"@type": "Offer", "price": "1810.69", "priceCurrency": "TRY",
+                       "availability": "https://schema.org/InStock"},
+        }
+    )
+    p = parse("epinsultan", html)
+    assert p.skip is None
+    assert (p.name, p.drm, p.region) == ("Cities: Skylines Deluxe Edition", "steam", "GLOBAL")
+
+
+def test_epinsultan_top_up_is_skipped():
+    html = crumbs("Anasayfa", "Mobile Legends", "Elmas", "Mobile Legends 8791 Elmas Türkiye") + ld(
+        {"@type": "Product", "name": "Mobile Legends 8791 Elmas Türkiye", "brand": {"name": "Moonton"},
+         "offers": {"price": "5669.99", "priceCurrency": "TRY"}}
+    )
+    assert parse("epinsultan", html).skip.startswith("category")
+
+
+def test_foxngame_keeps_keys_and_skips_accounts():
+    def product(pid: int, name: str, desc: str) -> str:
+        data = {"Id": pid, "Name": name, "PriceValue": 199.9, "OldPriceValue": 0, "InStock": True,
+                "ShortDescription": desc}
+        escaped = json.dumps(data).replace('"', "&#34;")
+        return f'<div data-ng-init="product{pid} = {escaped};"></div>'
+
+    html = product(1, "Game X PC Steam Account", "Steam hesabı") + product(
+        2, "Game X Steam CD Key", "Türkiye hesaplarında etkinleştirilebilir"
+    )
+    rows = PROFILES["foxngame"].parse_page("https://www.foxngame.com/game-x", html)
+    by_id = {r.external_id: r for r in rows}
+    assert by_id["1"].skip == "not a key (account or service)"
+    assert by_id["2"].skip is None
+    assert (by_id["2"].name, by_id["2"].region, by_id["2"].url) == (
+        "Game X", "TR", "https://www.foxngame.com/game-x#p2",
+    )
+
+
+def test_tiriniti_tr_key():
+    html = crumbs("Ana Sayfa", "Tüm Oyunlar", "V-Rally 4 Steam Key") + ld(
+        {"@type": "Product", "name": "V-Rally 4 Steam Key", "sku": "TIR-35196",
+         "offers": [{"@type": "Offer", "priceSpecification": [{"price": "420.00", "priceCurrency": "TRY"}],
+                     "availability": "https://schema.org/InStock"}]}
+    ) + "<p>oyunu kendi Steam hesabınıza kalıcı olarak ekleyin. Türkiye'de etkinleştirilebilir.</p>"
+    p = parse("tiriniti", html)
+    assert (p.skip, p.name, p.price, p.region) == (None, "V-Rally 4", Decimal("420.00"), "TR")
+
+
+# ── foreign stores ─────────────────────────────────────────────────────
+
+EU_LIST = ("Austria, Belgium, Bulgaria, Croatia, Cyprus, Czech Republic, Denmark, Estonia, Finland, "
+           "France, Germany, Greece, Hungary, Ireland, Italy, Latvia, Lithuania, Luxembourg, Malta, "
+           "Netherlands, Poland, Portugal, Romania, Slovakia, Slovenia, Spain, Sweden")
+
+
+def test_gamersgate_region_from_country_list():
+    html = ld({"@type": "Product", "name": "Solar Ash", "sku": "18345558",
+               "offers": {"price": "36.99", "priceCurrency": "EUR", "availability": "InStock"}}) + (
+        f"<dl><dt>DRM</dt><dd>Steam</dd><dt>Platform</dt><dd>PC</dd></dl>"
+        f"<p>Activates in Germany</p><dt>Regions</dt><dd>{EU_LIST}, Turkey, United States</dd><p>end</p>"
+    )
+    p = parse("gamersgate", html)
+    assert (p.skip, p.drm, p.region, p.price) == (None, "steam", "GLOBAL", Decimal("36.99"))
+
+
+def test_gamersgate_not_activating_in_germany_is_skipped():
+    html = ld({"@type": "Product", "name": "X", "offers": {"price": "9.99", "priceCurrency": "EUR"}}) + (
+        "<dt>DRM</dt><dd>Steam</dd><p>Does not activate in Germany</p>"
+    )
+    assert parse("gamersgate", html).skip == "does not activate in Germany"
+
+
+def test_indiegala_region_locked_dlc():
+    html = ld({"@type": "Product", "name": "The Evil Within: Season Pass", "sku": "store_268050",
+               "offers": {"price": "5.79", "priceCurrency": "EUR", "availability": "InStock"}}) + (
+        "<span>Steam Key</span><span>DLC</span><p>Region locked product</p>"
+        "<p>The Evil Within: Season Pass</p><p>is provided via</p><p>Steam Key</p><p>.</p>"
+    )
+    p = parse("indiegala", html)
+    assert (p.skip, p.drm, p.region, p.product_type) == (None, "steam", "EU", "dlc")
+
+
+def test_indiegala_drm_free_is_skipped():
+    html = ld({"@type": "Product", "name": "Magical Girl", "offers": {"price": "16.96", "priceCurrency": "EUR"}}) + (
+        "<p>is provided via</p><p>DRM-Free Download</p><p>x</p>"
+    )
+    assert parse("indiegala", html).skip == "DRM-free download (no key)"
+
+
+def test_dlgamer_worldwide_out_of_stock():
+    html = ld({"@type": "Product", "name": "New Arc Line", "sku": "DL1078",
+               "offers": {"price": "24.99", "priceCurrency": "EUR", "availability": "https://schema.org/OutOfStock"}}) + (
+        "<p>Can be activated worldwide</p><span>Activation:</span><span>Steam</span><span>Availability</span>"
+    )
+    p = parse("dlgamer", html)
+    assert (p.skip, p.region, p.drm, p.in_stock) == (None, "GLOBAL", "steam", False)
+
+
+def test_instant_gaming_region_from_name():
+    html = (
+        '<h1>Grand Theft Auto VI - PS5</h1>'
+        '<meta itemprop="name" content="Grand Theft Auto VI - Europe" />'
+        '<meta itemprop="sku" content="15506" />'
+        '<meta itemprop="gamePlatform" content="PlayStation Store" />'
+        '<meta itemprop="availability" content="http://schema.org/InStock" />'
+        '<meta itemprop="priceCurrency" content="EUR" />'
+        '<meta itemprop="price" content="68.99" data-price-eur="68.99" />'
+    )
+    p = parse("instant-gaming", html)
+    assert (p.skip, p.name, p.drm, p.region, p.price) == (None, "Grand Theft Auto VI", "psn", "EU", Decimal("68.99"))
+
+
+def test_instant_gaming_other_market_is_skipped():
+    html = (
+        '<h1>Game - PC - Steam</h1><meta itemprop="name" content="Game - Latin America" />'
+        '<meta itemprop="gamePlatform" content="Steam" /><meta itemprop="price" content="5.00" />'
+        '<meta itemprop="priceCurrency" content="EUR" />'
+    )
+    assert parse("instant-gaming", html).skip == "region unknown or not sold here"
+
+
+def test_etail_discount_from_aggregate_offer():
+    html = (
+        '<meta property="og:title" content="Buy Outbreak Island PC Steam Game Code - Best Price | eTail" />'
+        '<meta itemprop="name" content="Outbreak Island" />'
+        '<div itemprop="offers" itemscope><del class="discount">€14.99</del><span>€12.53</span>'
+        '<meta itemprop="lowPrice" content="12.53" /><meta itemprop="priceCurrency" content="EUR" />'
+        '<meta itemprop="availability" content="https://schema.org/InStock"></div>'
+        "<h3>Activation on Steam</h3><p>1)</p>"
+    )
+    p = parse("etail", html)
+    assert (p.skip, p.price, p.original_price, p.drm, p.region) == (
+        None, Decimal("12.53"), Decimal("14.99"), "steam", "EU",
+    )
+
+
+def test_playerland_uses_page_state_for_countries_price_and_steam_id():
+    eu = ["at", "be", "bg", "hr", "cy", "cz", "dk", "ee", "fi", "fr", "de", "gr", "hu", "ie", "it",
+          "lv", "lt", "lu", "mt", "nl", "pl", "pt", "ro", "sk", "si", "es", "se"]
+    product = {"name": 4, "countries": 5, "price_eu": 6, "price_recommended_eu": 7, "qty_eu": 8,
+               "unsellable_eu": 9, "steam_id": 10, "product_type": 11}
+    # devalue: arrays hold indices into the flat list, like objects do.
+    flat = [{"pinia": 1}, {"detail": 2}, {"product": 3}, product, "Bionic Commando",
+            list(range(12, 12 + len(eu))), 899, 999, 299, False, 21680, "Port", *eu]
+    html = ld(
+        {"@type": "Product", "name": "Bionic Commando: Re-Armed - Steam",
+         "additionalProperty": [{"name": "Platform", "value": "PC"}, {"name": "Store", "value": "Steam"}],
+         "offers": {"price": "8.99", "priceCurrency": "EUR", "availability": "InStock"}}
+    ) + f'<script type="application/json" id="__NUXT_DATA__">{json.dumps(flat)}</script>'
+    p = parse("playerland", html)
+    assert (p.skip, p.name, p.price, p.original_price, p.region, p.app_id, p.in_stock) == (
+        None, "Bionic Commando: Re-Armed", Decimal("8.99"), Decimal("9.99"), "EU", "21680", True,
+    )
+
+
+def test_playerland_without_page_state_is_skipped():
+    html = ld({"@type": "Product", "name": "X - Steam", "offers": {"price": "8.99", "priceCurrency": "EUR"}})
+    assert parse("playerland", html).skip == "no page state (countries unknown)"
+
+
+# ── Shopify stores ─────────────────────────────────────────────────────
+
+
+def shopify(title: str, *, kind: str = "Games", price: str = "3.61", tags=()) -> dict:
+    return {"id": 1, "title": title, "handle": "h", "product_type": kind, "tags": list(tags),
+            "variants": [{"price": price, "compare_at_price": None, "available": True}], "images": []}
+
+
+@pytest.mark.parametrize(
+    ("slug", "title", "kind", "name", "region", "drm", "skip"),
+    [
+        ("royalcdkeys", "Pikuniku EU PC Steam CD Key", "Games", "Pikuniku", "EU", "steam", None),
+        ("royalcdkeys", "Miraculous: Rise of the Sphinx EU Nintendo Switch CD Key", "Games",
+         "Miraculous: Rise of the Sphinx", "EU", "nintendo", None),
+        ("royalcdkeys", "Among Us PC Steam CD Key", "Games", "Among Us", None, "steam",
+         "region unknown or not sold here"),
+        ("royalcdkeys", "Homeworld Remastered Collection ASIA Steam Gift", "Games",
+         "Homeworld Remastered Collection", None, "steam", "region unknown or not sold here"),
+        ("premiumcdkeys", "PEAK Steam (PC) - Steam CD Key - GLOBAL", "Steam Games", "PEAK", "GLOBAL", "steam", None),
+        ("premiumcdkeys", "Tales of Berseria Steam (PC) - Steam CD Key - EUROPE", "Steam Games",
+         "Tales of Berseria", "EU", "steam", None),
+        ("premiumcdkeys", "MS Office Professional Plus 2024 PC LTSC Key", "Microsoft Office", None, None, None,
+         "product type microsoft office"),
+    ],
+)
+def test_shopify_titles(slug, title, kind, name, region, drm, skip):
+    profile = PROFILES[slug]
+    [p] = profile.parse_shopify(shopify(title, kind=kind), profile.base_url)
+    assert p.skip == skip
+    if skip is None:
+        assert (p.name, p.region, p.drm, p.currency) == (name, region, drm, "USD")
+    assert p.url == f"{profile.base_url}/products/h"
+
+
+def test_fetch_result_text_handles_declared_charset_and_gzip():
+    import gzip
+
+    from app.crawlers.catalog.discovery import FetchResult
+
+    assert FetchResult("u", 200, "Oyun Ürünü ™".encode()).text() == "Oyun Ürünü ™"
+    assert FetchResult("u", 200, "Öğrenci".encode("cp1254"), encoding="windows-1254").text() == "Öğrenci"
+    assert FetchResult("u", 200, gzip.compress(b"<urlset/>")).text() == "<urlset/>"
+    assert FetchResult("u", 200, b"\xff", encoding="no-such-charset").text() == "�"

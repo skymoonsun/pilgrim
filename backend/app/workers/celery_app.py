@@ -20,6 +20,7 @@ celery_app = Celery(
         "app.workers.tasks.email_notification",
         "app.workers.tasks.proxy",
         "app.workers.tasks.maintenance",
+        "app.workers.tasks.catalog",
     ],
 )
 
@@ -51,6 +52,7 @@ celery_app.conf.update(
         "pilgrim.email_notification.*": {"queue": "maintenance"},
         "pilgrim.proxy.*": {"queue": "maintenance"},
         "pilgrim.maintenance.*": {"queue": "maintenance"},
+        "pilgrim.catalog.*": {"queue": "catalog"},
     },
 
     # Beat schedule — polling-based scheduler
@@ -68,6 +70,13 @@ celery_app.conf.update(
         "fail-stale-crawl-jobs": {
             "task": "pilgrim.maintenance.fail_stale_jobs",
             "schedule": float(settings.stale_job_sweep_interval_seconds),
+        },
+        # Store catalog crawls (app.workers.tasks.catalog); a tick that
+        # could not start within the minute is dropped, not queued up.
+        "catalog-tick-every-minute": {
+            "task": "pilgrim.catalog.tick",
+            "schedule": 60.0,
+            "options": {"expires": 55},
         },
     },
 )

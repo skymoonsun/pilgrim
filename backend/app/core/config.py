@@ -95,6 +95,36 @@ class Settings(BaseSettings):
         validation_alias="PILGRIM_STALE_JOB_SWEEP_INTERVAL_SECONDS",
     )
 
+    # ── Store catalog crawls (``pilgrim.catalog.tick``) ──────────
+    # Beat starts a tick every minute on the ``catalog`` queue; one tick
+    # crawls every running catalog run for at most ``tick seconds`` and
+    # then hands over to the next tick (state lives in PostgreSQL).
+    catalog_tick_seconds: int = Field(
+        default=240,
+        ge=30,
+        le=290,
+        validation_alias="PILGRIM_CATALOG_TICK_SECONDS",
+    )
+    # Folder the price feeds are written to: ``<dir>/<slug>/<slug>-<ts>.json``.
+    catalog_feed_dir: str = Field(
+        default="/data/catalog-feeds",
+        validation_alias="PILGRIM_CATALOG_FEED_DIR",
+    )
+    # Feed files kept per source (older ones are deleted after a write).
+    catalog_feed_keep: int = Field(
+        default=3,
+        ge=1,
+        le=50,
+        validation_alias="PILGRIM_CATALOG_FEED_KEEP",
+    )
+    # A running crawl rewrites its source's feed this often, so price
+    # changes reach readers before a long run ends.
+    catalog_feed_refresh_minutes: int = Field(
+        default=60,
+        ge=5,
+        validation_alias="PILGRIM_CATALOG_FEED_REFRESH_MINUTES",
+    )
+
     # ── Auth ─────────────────────────────────────────────────────
     # read-open: GET/HEAD/OPTIONS stay public (local single-user setup);
     # mutations require a bearer token.  strict: *all* endpoints (except

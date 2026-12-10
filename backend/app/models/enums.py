@@ -72,3 +72,13 @@ class ScheduleType(str, Enum):
 
     CRAWL = "crawl"
     PROXY_SOURCE = "proxy_source"
+
+
+class CatalogRunStatus(str, Enum):
+    """Lifecycle of one store catalog crawl (``pilgrim.catalog.tick``)."""
+
+    DISCOVERING = "discovering"
+    CRAWLING = "crawling"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
