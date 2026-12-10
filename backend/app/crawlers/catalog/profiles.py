@@ -277,6 +277,25 @@ def parse_epinsultan(url: str, html: str) -> list[CatalogProduct]:
 
 _FOX_PRODUCT = re.compile(r'data-ng-init="(product\d+) = ([^"]*)"')
 _KEY_WORDS = re.compile(r"\b(?:cd[- ]?key|key|kod|code)\b", re.I)
+#: One trailing word of a Foxngame title that is not the game's name
+#: ("Battlefield 3 PC EA App PC CD Key", "Back4Blood TR MEA PC Steam CD Key",
+#: "… XBOX One / Xbox Series X|S CD Key"); stripped one at a time.
+_FOX_TAIL = re.compile(
+    r"\s+(?:PC|Steam|EA App|Origin|Epic Games|Ubisoft Connect|Uplay|Rockstar|"
+    r"Battle\.net|GOG|Microsoft Store|Windows(?:\s+1[01])?|"
+    r"XBOX One(?:\s*/\s*Xbox (?:Series(?: X\|S| X/S)?|S))?|Xbox Series(?: X\|S| X/S)?|Xbox|"
+    r"PSN|Nintendo|TR MEA|MEA|Global|CD|Key|Kod|Code)$",
+    re.I,
+)
+
+
+def _fox_name(title: str) -> str | None:
+    name = title
+    while True:
+        shorter = _FOX_TAIL.sub("", name).rstrip(" -–|,")
+        if shorter == name or not shorter:
+            return tidy(name)
+        name = shorter
 
 
 def parse_foxngame(url: str, html: str) -> list[CatalogProduct]:
@@ -320,10 +339,7 @@ def parse_foxngame(url: str, html: str) -> list[CatalogProduct]:
             region = "GLOBAL"
         elif re.search(r"t[üu]rkiye", about, re.I):
             region = "TR"
-        out.name = strip_patterns(
-            title,
-            [re.compile(r"\s+(?:PC\s+)?(?:Steam|Epic Games|EA App|Origin|Ubisoft Connect|Rockstar|Battle\.net|Xbox|PSN|Nintendo)?\s*(?:CD\s*)?(?:Key|Kod|Code)$", re.I)],
-        )
+        out.name = _fox_name(title)
         if out.original_price is not None and out.price is not None and out.original_price <= out.price:
             out.original_price = None
         rows.append(_finish(out, drm=drm_from_text(title), region=region))
@@ -439,6 +455,24 @@ _IG_OTHER_MARKET = re.compile(
 )
 
 
+def _ig_region_list(tail: str) -> str | None:
+    """Region of a list like "Europe & USA & Canada" (EU if listed, else US).
+
+    ``None`` when the part is not a list of regions or markets at all.
+    """
+    words = [w for w in re.split(r"\s*(?:&|,|/|\band\b)\s*", tail, flags=re.I) if w]
+    if len(words) < 2:
+        return None
+    found = [region_word(w) for w in words]
+    if not all(f or _IG_OTHER_MARKET.search(w) for f, w in zip(found, words)):
+        return None
+    if "EU" in found:
+        return "EU"
+    if "US" in found:
+        return "US"
+    return "other"
+
+
 def parse_instant_gaming(url: str, html: str) -> list[CatalogProduct]:
     page = read_page(url, html)
     out = base_product(page, currency="EUR")
@@ -451,8 +485,12 @@ def parse_instant_gaming(url: str, html: str) -> list[CatalogProduct]:
     region: str | None = "EU"  # no region named: a key sold to German buyers
     if len(parts) > 1:
         tail = parts[-1]
+        listed = _ig_region_list(tail)
         if region_word(tail):
             region = region_word(tail)
+            parts = parts[:-1]
+        elif listed:
+            region = None if listed == "other" else listed
             parts = parts[:-1]
         elif _IG_OTHER_MARKET.search(tail):
             region = None

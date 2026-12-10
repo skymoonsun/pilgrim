@@ -189,6 +189,30 @@ def test_foxngame_keeps_keys_and_skips_accounts():
     )
 
 
+@pytest.mark.parametrize(("title", "name", "drm", "region"), [
+    ("A Way Out EA App PC CD Key", "A Way Out", "ea", "GLOBAL"),
+    ("Battlefield 3 PC EA App PC CD Key", "Battlefield 3", "ea", "GLOBAL"),
+    ("Devil May Cry 4 Special Edition Steam PC CD Key", "Devil May Cry 4 Special Edition", "steam", "GLOBAL"),
+    ("Back4Blood Deluxe Edition TR MEA PC Steam CD Key", "Back4Blood Deluxe Edition", "steam", "TR"),
+    ("Ravenswatch TR MEA Steam CD Key", "Ravenswatch", "steam", "TR"),
+    ("Age of Empires IV Anniversary Edition PC Windows 10 CD Key",
+     "Age of Empires IV Anniversary Edition", None, "GLOBAL"),
+    ("Age of Empires II: Definitive Edition XBOX One / Xbox Series X|S CD Key",
+     "Age of Empires II: Definitive Edition", "xbox", "GLOBAL"),
+])
+def test_foxngame_name_drops_store_and_region_words(title, name, drm, region):
+    data = {"Id": 7, "Name": title, "PriceValue": 99.9, "InStock": True,
+            "ShortDescription": "Tüm bölgelerde (Global) etkinleştirilebilir" if region == "GLOBAL"
+            else "Türkiye hesaplarında etkinleştirilebilir"}
+    escaped = json.dumps(data).replace('"', "&#34;")
+    [p] = PROFILES["foxngame"].parse_page(
+        "https://www.foxngame.com/x", f'<div data-ng-init="product7 = {escaped};"></div>'
+    )
+    assert (p.name, p.region) == (name, region)
+    if drm:
+        assert p.drm == drm
+
+
 def test_tiriniti_tr_key():
     html = crumbs("Ana Sayfa", "Tüm Oyunlar", "V-Rally 4 Steam Key") + ld(
         {"@type": "Product", "name": "V-Rally 4 Steam Key", "sku": "TIR-35196",
@@ -261,6 +285,23 @@ def test_instant_gaming_region_from_name():
     )
     p = parse("instant-gaming", html)
     assert (p.skip, p.name, p.drm, p.region, p.price) == (None, "Grand Theft Auto VI", "psn", "EU", Decimal("68.99"))
+
+
+@pytest.mark.parametrize(("listed", "name", "region"), [
+    ("ARC Raiders - Europe & USA & Canada", "ARC Raiders", "EU"),
+    ("Commandos: Origins - Europe & USA & Canada", "Commandos: Origins", "EU"),
+    ("Game - USA & Canada", "Game", "US"),
+    ("Dead by Daylight - Chucky - Europe", "Dead by Daylight - Chucky", "EU"),
+    ("Atomic Heart - Ultimate Edition", "Atomic Heart - Ultimate Edition", "EU"),
+])
+def test_instant_gaming_region_list_in_name(listed, name, region):
+    html = (
+        f'<h1>{listed} - PC - Steam</h1><meta itemprop="name" content="{listed}" />'
+        '<meta itemprop="gamePlatform" content="Steam" /><meta itemprop="price" content="5.00" />'
+        '<meta itemprop="priceCurrency" content="EUR" />'
+    )
+    p = parse("instant-gaming", html)
+    assert (p.skip, p.name, p.region) == (None, name, region)
 
 
 def test_instant_gaming_other_market_is_skipped():
