@@ -257,7 +257,19 @@ def parse_klasgame(url: str, html: str) -> list[CatalogProduct]:
     return [_finish(out, drm=drm, region=region)]
 
 
-_EPIN_REGION = re.compile(r"\s*\((Global|T[üu]rkiye|TR|Europe|EU|US|USA)\)\s*$", re.I)
+#: The activation markets closing an EpinSultan title: "(Global)", or a list
+#: such as "(Orta Doğu-Türkiye)" or "(RU+CIS+Çin+Latin Amerika+Türkiye)".
+_EPIN_REGION = re.compile(r"\s*\(([^()]*)\)\s*$")
+_EPIN_TURKEY = re.compile(r"^(?:T[üu]rkiye|TR)$", re.I)
+
+
+def _epin_region(markets: str) -> str | None:
+    """Site region of an EpinSultan market list; a list that names Türkiye
+    is a key that works here ("TR"), any other list is another market's."""
+    parts = [p.strip() for p in re.split(r"[-+,/]", markets) if p.strip()]
+    if any(_EPIN_TURKEY.match(p) for p in parts):
+        return "TR"
+    return region_word(parts[0]) if len(parts) == 1 else None
 
 
 def parse_epinsultan(url: str, html: str) -> list[CatalogProduct]:
@@ -270,8 +282,10 @@ def parse_epinsultan(url: str, html: str) -> list[CatalogProduct]:
         out.rejected(f"category {' › '.join(page.crumbs[:2]) or '?'}")
     title = out.title or ""
     match = _EPIN_REGION.search(title)
-    region = region_word(match.group(1)) if match else None
-    name = _EPIN_REGION.sub("", title)
+    region = _epin_region(match.group(1)) if match else None
+    name = _EPIN_REGION.sub("", title) if region else title
+    if region == "TR":  # "Gotham Knights Türkiye (MEA-Türkiye)"
+        name = re.sub(r"\s+(?:T[üu]rkiye|TR)$", "", name, flags=re.I)
     name = re.sub(r"\bS[üu]r[üu]m[üu]?\b", "Edition", name)
     brand = text_field(page.product, "brand") if page.product else None
     # The brand is the English game name for game keys ("Cities: Skylines

@@ -183,6 +183,29 @@ def test_epinsultan_brand_never_cuts_the_name(title, brand, name, kind):
     assert (p.skip, p.name, p.product_type) == (None, name, kind)
 
 
+@pytest.mark.parametrize(("title", "name", "region"), [
+    ("REVEIL (Orta Doğu-Türkiye)", "REVEIL", "TR"),
+    ("Gotham Knights Türkiye (MEA-Türkiye)", "Gotham Knights", "TR"),
+    ("Remnant II (RU+CIS+Çin+Latin Amerika+Türkiye)", "Remnant II", "TR"),
+    ("Turmoil (IN-Türkiye)", "Turmoil", "TR"),
+    ("The Witness (Global)", "The Witness", "GLOBAL"),
+    ("Mr. Prepper (Türkiye)", "Mr. Prepper", "TR"),
+    # Another market's key is still left out.
+    ("Balatro (RU+CIS)", None, None),
+])
+def test_epinsultan_market_lists_with_turkiye_are_tr(title, name, region):
+    html = crumbs("Anasayfa", "Steam", "Steam Oyunları", title) + ld(
+        {"@type": "Product", "name": title,
+         "offers": {"@type": "Offer", "price": "99.90", "priceCurrency": "TRY",
+                    "availability": "https://schema.org/InStock"}}
+    )
+    p = parse("epinsultan", html)
+    if region is None:
+        assert p.skip == "region unknown or not sold here"
+    else:
+        assert (p.skip, p.name, p.region) == (None, name, region)
+
+
 def test_klasgame_dlc_by_name():
     html = crumbs("Anasayfa", "CD KEY", "Steam CD Key / Oyun Kodu", "Inertial Drift - Twilight Rivals DLC Steam CD Key") + ld(
         {"@type": "Product", "name": "Inertial Drift - Twilight Rivals DLC Steam CD Key",
