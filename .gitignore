@@ -52,3 +52,5 @@ frontend/.next/
 # Misc
 *.bak
 *.tmp
+# Catalog crawl feed files (PILGRIM_CATALOG_FEED_HOST_DIR default)
+data/catalog-feeds/

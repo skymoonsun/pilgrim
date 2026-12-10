@@ -46,6 +46,7 @@ services:
       - ./backend/app:/app/app
       - ./backend/migrations:/app/migrations
       - ./backend/seeds:/app/seeds
+      - ${PILGRIM_CATALOG_FEED_HOST_DIR:-./data/catalog-feeds}:/data/catalog-feeds
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,6 +75,31 @@ services:
         limits:
           cpus: "2.0"
           memory: 4G
+
+  # ── Catalog worker (store price crawls → feed files) ─────────
+  # One process: ticks run one at a time and every store is fetched
+  # gently (pilgrim.catalog.tick).  Feeds land in
+  # PILGRIM_CATALOG_FEED_HOST_DIR on the host.
+  catalog-worker:
+    build:
+      context: ./backend
+      target: worker
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "catalog", "--concurrency=1", "-n", "catalog@%h", "-l", "info"]
+    env_file: .env
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/seeds:/app/seeds
+      - ${PILGRIM_CATALOG_FEED_HOST_DIR:-./data/catalog-feeds}:/data/catalog-feeds
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
 
   # ── Celery Beat ──────────────────────────────────────────────
   beat:
