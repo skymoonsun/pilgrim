@@ -219,7 +219,8 @@ def _finish(out: CatalogProduct, *, drm: str | None, region: str | None) -> Cata
     out.drm = out.drm or drm
     out.region = out.region or region
     out.offer_type = out.offer_type or "key"
-    if out.product_type is None and _DLC_WORDS.search(f"{out.title or ''} {out.name or ''}"):
+    named = f"{out.title or ''} {out.name or ''}"
+    if out.product_type is None and _DLC_WORDS.search(named):
         # An add-on named as one ("… - Twilight Rivals DLC") is never the game.
         out.product_type = "dlc"
     out.product_type = out.product_type or "game"
@@ -290,10 +291,11 @@ _KEY_WORDS = re.compile(r"\b(?:cd[- ]?key|key|kod|code)\b", re.I)
 #: ("Battlefield 3 PC EA App PC CD Key", "Back4Blood TR MEA PC Steam CD Key",
 #: "… XBOX One / Xbox Series X|S CD Key"); stripped one at a time.
 _FOX_TAIL = re.compile(
-    r"\s+(?:PC|Steam|EA App|Origin|Epic Games|Ubisoft Connect|Uplay|Rockstar|"
+    # Not after "for": "Minecraft: Java & Bedrock Edition for PC" is the name.
+    r"(?<!\bfor)\s+(?:PC|Steam|EA App|Origin|Epic Games|Ubisoft Connect|Uplay|Rockstar|"
     r"Battle\.net|GOG|Microsoft Store|Windows(?:\s+1[01])?|"
     r"XBOX One(?:\s*/\s*Xbox (?:Series(?: X\|S| X/S)?|S))?|Xbox Series(?: X\|S| X/S)?|Xbox|"
-    r"PSN|Nintendo|TR MEA|MEA|Global|CD|Key|Kod|Code)$",
+    r"PSN|Nintendo|(?:Rockstar )?Digital Download|TR MEA|MEA|TR|Global|CD|Key|Kod|Code)$",
     re.I,
 )
 
