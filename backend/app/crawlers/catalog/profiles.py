@@ -605,7 +605,7 @@ _SHOPIFY_PLATFORM = re.compile(
 # Two-letter codes only in capitals ("Among Us" is not a US key).
 _SHOPIFY_REGION = re.compile(
     r"\s+((?:EU|US|NA|UK|RU|CIS)(?:/(?:EU|US|NA|UK|RU|CIS))+|"
-    r"EU(?:\s*&\s*UK)?|US|USA|UK|NA|WW|ROW|RU|CIS|TR|DE|FR|PL|AU|LATAM|ASIA|"
+    r"EU(?:\s*&\s*UK)?|US|USA|UK|NA|WW|ROW|RoW|RU|CIS|TR|DE|FR|PL|AU|LATAM|ASIA|"
     r"(?i:global|worldwide|europe|north america|asia|turkey|argentina|brazil|india|japan|"
     r"rest of world))\s*$"
 )
