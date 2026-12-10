@@ -212,10 +212,16 @@ def _label(text: str, label: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+_DLC_WORDS = re.compile(r"\b(?:DLC|Season Pass)\b", re.I)
+
+
 def _finish(out: CatalogProduct, *, drm: str | None, region: str | None) -> CatalogProduct:
     out.drm = out.drm or drm
     out.region = out.region or region
     out.offer_type = out.offer_type or "key"
+    if out.product_type is None and _DLC_WORDS.search(f"{out.title or ''} {out.name or ''}"):
+        # An add-on named as one ("… - Twilight Rivals DLC") is never the game.
+        out.product_type = "dlc"
     out.product_type = out.product_type or "game"
     if out.skip:
         return out
@@ -268,9 +274,12 @@ def parse_epinsultan(url: str, html: str) -> list[CatalogProduct]:
     name = re.sub(r"\bS[üu]r[üu]m[üu]?\b", "Edition", name)
     brand = text_field(page.product, "brand") if page.product else None
     # The brand is the English game name for game keys ("Cities: Skylines
-    # Deluxe Edition" for "… Deluxe Sürüm (Global)").
+    # Deluxe Edition" for "… Deluxe Sürüm (Global)"), but it stops at " - ":
+    # "Cities: Skylines" for "Cities: Skylines - African Vibes DLC", whose
+    # own part must stay or the add-on is priced as the game.
     if brand and brand.split()[0].lower() == (name.split() or [""])[0].lower():
-        name = brand
+        rest = name.split(" - ", 1)[1] if " - " in name and " - " not in brand else None
+        name = f"{brand} - {rest}" if rest else brand
     out.name = tidy(name)
     return [_finish(out, drm=drm, region=region)]
 

@@ -162,6 +162,38 @@ def test_epinsultan_game_key_uses_english_brand_and_region():
     assert (p.name, p.drm, p.region) == ("Cities: Skylines Deluxe Edition", "steam", "GLOBAL")
 
 
+@pytest.mark.parametrize(("title", "brand", "name", "kind"), [
+    # The brand stops at " - ": the add-on's own part must stay.
+    ("Cities: Skylines - African Vibes DLC (Global)", "Cities: Skylines",
+     "Cities: Skylines - African Vibes DLC", "dlc"),
+    ("Empyrion - Galactic Survival (Global)", "Empyrion", "Empyrion - Galactic Survival", "game"),
+    ("Frostpunk - Season Pass DLC (Global)", "Frostpunk", "Frostpunk - Season Pass DLC", "dlc"),
+    # The brand still gives the English words where it covers the name.
+    ("Drift Streets Japonya (Global)", "Drift Streets Japan", "Drift Streets Japan", "game"),
+    ("Horizon Forbidden West Komple Sürüm (Türkiye)", "Horizon Forbidden West Complete Edition",
+     "Horizon Forbidden West Complete Edition", "game"),
+])
+def test_epinsultan_brand_never_cuts_the_name(title, brand, name, kind):
+    html = crumbs("Anasayfa", "Steam", "Steam Oyunları", title) + ld(
+        {"@type": "Product", "name": title, "brand": {"@type": "Brand", "name": brand},
+         "offers": {"@type": "Offer", "price": "10.19", "priceCurrency": "TRY",
+                    "availability": "https://schema.org/InStock"}}
+    )
+    p = parse("epinsultan", html)
+    assert (p.skip, p.name, p.product_type) == (None, name, kind)
+
+
+def test_klasgame_dlc_by_name():
+    html = crumbs("Anasayfa", "CD KEY", "Steam CD Key / Oyun Kodu", "Inertial Drift - Twilight Rivals DLC Steam CD Key") + ld(
+        {"@type": "Product", "name": "Inertial Drift - Twilight Rivals DLC Steam CD Key",
+         "category": "Steam CD Key / Oyun Kodu",
+         "offers": {"@type": "Offer", "price": "13.45", "priceCurrency": "TRY",
+                    "availability": "https://schema.org/InStock"}}
+    ) + "<p>Steam Türkiye hesaplarında aktive edilebilir</p>"
+    p = parse("klasgame", html)
+    assert (p.skip, p.name, p.product_type) == (None, "Inertial Drift - Twilight Rivals DLC", "dlc")
+
+
 def test_epinsultan_top_up_is_skipped():
     html = crumbs("Anasayfa", "Mobile Legends", "Elmas", "Mobile Legends 8791 Elmas Türkiye") + ld(
         {"@type": "Product", "name": "Mobile Legends 8791 Elmas Türkiye", "brand": {"name": "Moonton"},
