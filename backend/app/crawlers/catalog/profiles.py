@@ -330,8 +330,14 @@ def parse_foxngame(url: str, html: str) -> list[CatalogProduct]:
     return rows
 
 
+#: Tiriniti sells mostly shared Steam accounts; their pages say so in the
+#: description or the delivery notes ("Steam hesabı olarak teslim edilir",
+#: "Hesap içerisinde ek olarak birden fazla oyun bulunabilir"). Key pages
+#: carry none of these.
 _TIRINITI_ACCOUNT = re.compile(
-    r"giri[şs] bilgileri|hesab[ıi] sat[ıi]n alma|[çc]evrimd[ıi][şs][ıi] mod|offline", re.I
+    r"giri[şs] bilgileri|hesab[ıi] sat[ıi]n alma|hesab[ıi] olarak teslim|"
+    r"hesap teslim edilir|hesap i[çc]erisinde|[çc]evrimd[ıi][şs][ıi] mod",
+    re.I,
 )
 
 
@@ -340,8 +346,7 @@ def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
     out = base_product(page, currency="TRY")
     title = out.title or ""
     description = str((page.product or {}).get("description") or "")
-    if _TIRINITI_ACCOUNT.search(description):
-        # "Giriş bilgileri hesabınızda görünür": an offline Steam account.
+    if _TIRINITI_ACCOUNT.search(description) or _TIRINITI_ACCOUNT.search(page.text):
         out.rejected("not a key (account or service)")
     drm = drm_from_text(title)
     region = None
@@ -554,22 +559,94 @@ _SHOPIFY_PAREN_PLATFORM = re.compile(
     re.I,
 )
 _SHOPIFY_PLATFORM = re.compile(
-    r"\s+(?:PC|Mac|PS4|PS5|PlayStation \d|Xbox(?: One| Series X\|S| Series X/S| Series)?|"
+    r"\s+(?:PC|Mac|PS4|PS5|PlayStation \d|"
+    r"Xbox(?: One/Series(?: X\|S| X/S)?| One| Series X\|S| Series X/S| Series)?|"
     r"(?:Nintendo )?Switch(?: 2)?)\s*$",
     re.I,
 )
 # Two-letter codes only in capitals ("Among Us" is not a US key).
 _SHOPIFY_REGION = re.compile(
-    r"\s+(EU(?:\s*&\s*UK|/UK)?|US|USA|UK|NA|WW|ROW|RU|CIS|TR|DE|FR|PL|AU|LATAM|ASIA|"
+    r"\s+((?:EU|US|NA|UK|RU|CIS)(?:/(?:EU|US|NA|UK|RU|CIS))+|"
+    r"EU(?:\s*&\s*UK)?|US|USA|UK|NA|WW|ROW|RU|CIS|TR|DE|FR|PL|AU|LATAM|ASIA|"
     r"(?i:global|worldwide|europe|north america|asia|turkey|argentina|brazil|india|japan|"
     r"rest of world))\s*$"
 )
+#: " - " parts that only mark the edition: "Lies of P: Overture Steam -
+#: (DLC) - (PC) - Steam CD Key - GLOBAL", "Metro Awakening Steam (PC) - (VR)".
+_SHOPIFY_MARKER_SEGMENT = re.compile(r"^(?:\([^()]*\)|PC|Mac|VR|DLC)$", re.I)
+_SHOPIFY_TRAILING_STORE = re.compile(r"\s+(?:" + _STORE_WORDS + r")\s*$", re.I)
 _OTHER_MARKET_WORD = re.compile(
     r"^(?:uk|latam|latin america|asia|row|rest of (?:the )?world|ru|cis|argentina|brazil|"
     r"india|japan|china|korea|middle east|mena|au|australia|de|fr|pl|germany|poland|france)$",
     re.I,
 )
+_SHOPIFY_KEY_SEGMENT = re.compile(
+    r"^(?:(?:" + _STORE_WORDS + r")\s*)?(?:\((?:PC|Mac)\)\s*)?(?:CD\s*)?"
+    r"(?:Key|Gift|Altergift|Code|Account)\b|^(?:" + _STORE_WORDS + r")$",
+    re.I,
+)
+#: The words after the last key word: "Steam CD Key GLOBAL", "Xbox Live
+#: Key EUROPE" ("Code Vein Steam Key EUROPE": the last one, not "Code").
+_SHOPIFY_AFTER_KEY = re.compile(
+    r"^.*\b(?:Key|Gift|Altergift|Code)\s+(?:for\s+\S+\s*)?[-(]?\s*([A-Za-z][A-Za-z &/]*?)\s*\)?$",
+    re.I,
+)
+
+
+def _shopify_tail_segment(segment: str) -> bool:
+    """A " - " part of the title that describes the key, not the game."""
+    bare = segment.strip("() ")
+    return bool(
+        region_word(bare) or _OTHER_MARKET_WORD.match(bare) or _SHOPIFY_KEY_SEGMENT.match(bare)
+    )
+
+
+def _shopify_region_word(word: str) -> str | None:
+    """Region of one word or list, ``"other"`` for another market."""
+    word = word.strip("() ")
+    if region_word(word):
+        return region_word(word)
+    if _OTHER_MARKET_WORD.match(word):
+        return "other"
+    if "/" in word:
+        # "EU/NA", "US/EU", "RU/CIS/EU": activates in each listed market;
+        # the EU one is the market these shops sell to.
+        found = {region_word(part.strip()) for part in word.split("/")}
+        if "EU" in found:
+            return "EU"
+        if "US" in found:
+            return "US"
+        return "other"
+    return None
+
+
+def _shopify_segment_region(segment: str, *, after_key_only: bool = False) -> str | None:
+    """The region a title part names, ``"other"`` for another market."""
+    bare = segment.strip("() ")
+    after = _SHOPIFY_AFTER_KEY.search(bare)
+    # "Steam Key EU/NA": the words after the key first, then the whole part.
+    words = [after.group(1)] if after else []
+    if not after_key_only:
+        words.append(bare)
+    for word in words:
+        found = _shopify_region_word(word)
+        if found:
+            return found
+    return None
+
+
+#: A title that names a store key, for products with no product type.
+_SHOPIFY_KEY_TITLE = re.compile(
+    r"\b(?:" + _STORE_WORDS + r")\b.*\b(?:CD\s*)?(?:Key|Gift)\b", re.I
+)
 _NOT_GAME_TYPES = re.compile(r"gift ?card|software|office|windows|antivirus|vpn|subscription", re.I)
+
+
+#: Royal and Premium are marketplaces: a seller with no stock parks the
+#: product at an absurd price (Blast-off 1,627 USD, Call of Duty 2 360 USD)
+#: instead of taking it down. Listed, such a price later "drops" to the
+#: real one and shows up as a 99 % deal, so it is kept out of the feed.
+SHOPIFY_PARKED_PRICE = Decimal("100")
 
 
 def shopify_products(product: dict[str, Any], base_url: str, *, currency: str) -> list[CatalogProduct]:
@@ -594,12 +671,19 @@ def shopify_products(product: dict[str, Any], base_url: str, *, currency: str) -
         image=image,
     )
     kind = str(product.get("product_type") or "").strip().lower()
+    if not kind and _SHOPIFY_KEY_TITLE.search(title):
+        # Premium leaves the type empty on many keys: "Almost There The
+        # Platformer Steam (PC) - Steam CD Key - Europe", "Gears of War -
+        # Ultimate Edition (Xbox One, ...) - Xbox Live Key GLOBAL".
+        kind = "dlc" if re.search(r"\bDLC\b", title) else "game"
     if _NOT_GAME_TYPES.search(kind) or not ("game" in kind or "dlc" in kind):
         out.rejected(f"product type {kind or '?'}")
     elif "dlc" in kind:
         out.product_type = "dlc"
     if out.price is None or out.price <= 0:
         out.rejected("no price")
+    elif out.price > SHOPIFY_PARKED_PRICE:
+        out.rejected(f"parked price (over {SHOPIFY_PARKED_PRICE} {currency})")
     if out.original_price is not None and out.price is not None and out.original_price <= out.price:
         out.original_price = None
     if re.search(r"\b(?:alter)?gift\b", title, re.I):
@@ -610,17 +694,35 @@ def shopify_products(product: dict[str, Any], base_url: str, *, currency: str) -
 
     # "PEAK Steam (PC) - Steam CD Key - GLOBAL" (Premium) or
     # "Pikuniku EU PC Steam CD Key" (Royal).
+    # The name runs up to the first " - " part that is about the key
+    # ("Steam CD Key", "Xbox Live Key GLOBAL", "(Europe)"): "Cities:
+    # Skylines - New Player Bundle (PC) CD Key for STEAM - GLOBAL" is the
+    # bundle, not the base game.
     segments = [s.strip() for s in title.split(" - ")]
-    head = segments[0]
+    cut = next(
+        (i for i, s in enumerate(segments) if i > 0 and _shopify_tail_segment(s)),
+        len(segments),
+    )
+    name_parts = [s for s in segments[:cut] if not _SHOPIFY_MARKER_SEGMENT.match(s)]
+    if any(s.upper() == "(DLC)" for s in segments[:cut]) and not out.skip:
+        out.product_type = "dlc"
+    head = " - ".join(name_parts)
     region: str | None = None
     other_market = False
-    for segment in reversed(segments[1:]):
-        if region_word(segment):
-            region = region_word(segment)
-            break
-        if _OTHER_MARKET_WORD.match(segment):
+    for segment in reversed(segments[cut:]):
+        found = _shopify_segment_region(segment)
+        if found == "other":
             other_market = True
             break
+        if found:
+            region = found
+            break
+    if region is None and not other_market:
+        found = _shopify_segment_region(head, after_key_only=True)
+        if found == "other":
+            other_market = True
+        elif found:
+            region = found
     head = _SHOPIFY_KEY_TAIL.sub("", head)
     head = _SHOPIFY_PAREN_PLATFORM.sub("", head)
     platform = _SHOPIFY_PLATFORM.search(head)
@@ -631,12 +733,15 @@ def shopify_products(product: dict[str, Any], base_url: str, *, currency: str) -
         word = region_match.group(1)
         head = head[: region_match.start()]
         if region is None and not other_market:
-            region = region_word(word)
-            other_market = region is None
+            found = _shopify_region_word(word)
+            other_market = found in (None, "other")
+            region = None if other_market else found
     if region is None and not other_market:
         tags = {str(t).strip().lower() for t in product.get("tags") or []}
         if tags & {"global", "worldwide", "region free"}:
             region = "GLOBAL"
+    # "Soul Wargame Steam PC - …", "Siege of Avalon: Anthology Steam EU PC …"
+    head = _SHOPIFY_TRAILING_STORE.sub("", head)
     out.name = tidy(head)
     return [_finish(out, drm=drm_from_text(title), region=None if other_market else region)]
 

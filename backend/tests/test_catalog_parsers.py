@@ -396,3 +396,83 @@ def test_dlgamer_downloadable_content_is_dlc():
     )
     p = parse("dlgamer", html)
     assert (p.skip, p.product_type) == (None, "dlc")
+
+
+def test_shopify_dlc_marker_segment():
+    profile = PROFILES["premiumcdkeys"]
+    [p] = profile.parse_shopify(
+        shopify("Lies of P: Overture Steam - (DLC) - (PC) - Steam CD Key - GLOBAL"), profile.base_url
+    )
+    assert (p.name, p.product_type, p.region, p.skip) == ("Lies of P: Overture", "dlc", "GLOBAL", None)
+
+
+def test_royal_xbox_one_series_platform():
+    profile = PROFILES["royalcdkeys"]
+    [p] = profile.parse_shopify(shopify("Red Dead Redemption 2 EU Xbox One/Series CD Key"), profile.base_url)
+    assert (p.name, p.region, p.drm) == ("Red Dead Redemption 2", "EU", "xbox")
+
+
+@pytest.mark.parametrize(("price", "skip"), [("99.99", None), ("100.00", None),
+                                             ("1627.20", "parked price (over 100 USD)")])
+def test_shopify_parked_price_is_kept_out(price, skip):
+    profile = PROFILES["premiumcdkeys"]
+    [p] = profile.parse_shopify(
+        shopify("Blast-off (PC) CD Key for STEAM - GLOBAL", price=price), profile.base_url
+    )
+    assert p.skip == skip
+
+
+@pytest.mark.parametrize(
+    ("title", "skip", "product_type", "drm"),
+    [
+        ("Almost There The Platformer Steam (PC) - Steam CD Key - Europe", None, "game", "steam"),
+        ("Fall Guys - Coconut Milk Costume DLC (Xbox One, Xbox Series X/S) - Xbox Live Key GLOBAL",
+         None, "dlc", "xbox"),
+        ("Windows 10 Pro OEM Key GLOBAL", "product type ?", "game", "microsoft"),
+        ("Fortnite - 1000 V-Bucks (Xbox) Xbox Live Key GLOBAL", "not a game key", "game", "xbox"),
+    ],
+)
+def test_premium_empty_product_type_reads_the_title(title, skip, product_type, drm):
+    profile = PROFILES["premiumcdkeys"]
+    [p] = profile.parse_shopify(shopify(title, kind=""), profile.base_url)
+    assert (p.skip, p.product_type, p.drm) == (skip, product_type, drm)
+
+
+def test_tiriniti_account_named_only_in_the_delivery_notes():
+    html = crumbs("Ana Sayfa", "Tüm Oyunlar", "Apewar") + ld(
+        {"@type": "Product", "name": "Apewar", "description": "Apewar bir strateji oyunudur.",
+         "offers": [{"@type": "Offer", "priceSpecification": [{"price": "275.00", "priceCurrency": "TRY"}]}]}
+    ) + "<p>“Steam” hesabı olarak teslim edilir. Bilgileri değişmez.</p>"
+    assert parse("tiriniti", html).skip == "not a key (account or service)"
+
+
+@pytest.mark.parametrize(
+    ("title", "name", "region"),
+    [
+        ("Cities: Skylines - New Player Bundle (PC) CD Key for STEAM - GLOBAL",
+         "Cities: Skylines - New Player Bundle", "GLOBAL"),
+        ("Gears of War - Ultimate Edition (Xbox One, Xbox Series X/S) - Xbox Live Key GLOBAL",
+         "Gears of War - Ultimate Edition", "GLOBAL"),
+        ("Call of Duty 2 Steam CD Key GLOBAL", "Call of Duty 2", "GLOBAL"),
+        ("The Adventure Pals Steam Key EUROPE", "The Adventure Pals", "EU"),
+        ("2K Ball N’ Brawl Bundle Steam (PC) - Steam CD Key - (Europe)", "2K Ball N’ Brawl Bundle", "EU"),
+        ("PEAK Steam (PC) - Steam CD Key - GLOBAL", "PEAK", "GLOBAL"),
+        ("Blast-off (PC) CD Key for STEAM - GLOBAL", "Blast-off", "GLOBAL"),
+        ("Homeworld Remastered Collection ASIA Steam Gift", "Homeworld Remastered Collection", None),
+        ("Metro Exodus - Steam CD Key - RU", "Metro Exodus", None),
+        ("Code Vein Steam Key EUROPE", "Code Vein", "EU"),
+        ("Mortal Kombat 1 (PC) - Steam Key EU/NA", "Mortal Kombat 1", "EU"),
+        ("Motorsport Manager US/EU Steam CD Key", "Motorsport Manager", "EU"),
+        ("Balatro Steam (PC) - Steam CD Key - RU/CIS", "Balatro", None),
+        ("Metro Awakening Steam (PC) - (VR) - Steam CD Key - Global", "Metro Awakening", "GLOBAL"),
+        ("Metaphor: ReFantazio Steam (PC) - (Base Game) - Steam CD Key - (Global)",
+         "Metaphor: ReFantazio", "GLOBAL"),
+        ("Soul Wargame Steam PC - Steam CD Key - GLOBAL", "Soul Wargame", "GLOBAL"),
+        ("Tropico 4: Steam Special Edition Steam (PC) - Steam CD Key - GLOBAL",
+         "Tropico 4: Steam Special Edition", "GLOBAL"),
+    ],
+)
+def test_shopify_title_keeps_every_name_part(title, name, region):
+    profile = PROFILES["premiumcdkeys"]
+    [p] = profile.parse_shopify(shopify(title), profile.base_url)
+    assert (p.name, p.region) == (name, region)
