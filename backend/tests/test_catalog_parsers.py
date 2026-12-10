@@ -447,6 +447,16 @@ def test_shopify_dlc_marker_segment():
     assert (p.name, p.product_type, p.region, p.skip) == ("Lies of P: Overture", "dlc", "GLOBAL", None)
 
 
+def test_royal_rest_of_world_beats_a_global_tag():
+    profile = PROFILES["royalcdkeys"]
+    [p] = profile.parse_shopify(
+        shopify("Age of Empires II: Definitive Edition RoW Steam CD Key", tags=["Global"]), profile.base_url
+    )
+    assert (p.name, p.region, p.skip) == (
+        "Age of Empires II: Definitive Edition", None, "region unknown or not sold here",
+    )
+
+
 def test_royal_xbox_one_series_platform():
     profile = PROFILES["royalcdkeys"]
     [p] = profile.parse_shopify(shopify("Red Dead Redemption 2 EU Xbox One/Series CD Key"), profile.base_url)
@@ -502,6 +512,7 @@ def test_tiriniti_account_named_only_in_the_delivery_notes():
         ("Homeworld Remastered Collection ASIA Steam Gift", "Homeworld Remastered Collection", None),
         ("Metro Exodus - Steam CD Key - RU", "Metro Exodus", None),
         ("Code Vein Steam Key EUROPE", "Code Vein", "EU"),
+        ("Age of Empires II: Definitive Edition RoW Steam CD Key", "Age of Empires II: Definitive Edition", None),
         ("Mortal Kombat 1 (PC) - Steam Key EU/NA", "Mortal Kombat 1", "EU"),
         ("Motorsport Manager US/EU Steam CD Key", "Motorsport Manager", "EU"),
         ("Balatro Steam (PC) - Steam CD Key - RU/CIS", "Balatro", None),
