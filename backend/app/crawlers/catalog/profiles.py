@@ -308,8 +308,8 @@ _FOX_TAIL = re.compile(
     # Not after "for": "Minecraft: Java & Bedrock Edition for PC" is the name.
     r"(?<!\bfor)\s+(?:PC|Steam|EA App|Origin|Epic Games|Ubisoft Connect|Uplay|Rockstar|"
     r"Battle\.net|GOG|Microsoft Store|Windows(?:\s+1[01])?|"
-    r"XBOX One(?:\s*/\s*Xbox (?:Series(?: X\|S| X/S)?|S))?|Xbox Series(?: X\|S| X/S)?|Xbox|"
-    r"PSN|Nintendo|(?:Rockstar )?Digital Download|TR MEA|MEA|TR|Global|CD|Key|Kod|Code)$",
+    r"XBOX One(?:\s*/\s*(?:Xbox )?(?:Series(?: X\|S| X/S)?|S))?|Xbox Series(?: X\|S| X/S)?|Xbox|"
+    r"PSN|Nintendo|(?:Rockstar )?Digital Download|TR MEA|MEA|TR|Global|[CС]D|Key|Kod|Code)$",
     re.I,
 )
 
@@ -317,7 +317,7 @@ _FOX_TAIL = re.compile(
 def _fox_name(title: str) -> str | None:
     name = title
     while True:
-        shorter = _FOX_TAIL.sub("", name).rstrip(" -–|,")
+        shorter = _FOX_TAIL.sub("", name).rstrip(" -–|,/")
         if shorter == name or not shorter:
             return tidy(name)
         name = shorter
