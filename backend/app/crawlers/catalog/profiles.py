@@ -414,14 +414,23 @@ def parse_foxngame(url: str, html: str) -> list[CatalogProduct]:
 #: carry none of these.
 _TIRINITI_ACCOUNT = re.compile(
     r"giri[şs] bilgileri|hesab[ıi] sat[ıi]n alma|hesab[ıi] olarak teslim|"
-    r"hesap teslim edilir|hesap i[çc]erisinde|[çc]evrimd[ıi][şs][ıi] mod",
+    r"hesap teslim edilir|hesap i[çc]erisinde|[çc]evrimd[ıi][şs][ıi] mod|"
+    # The category of shared Xbox accounts (install: "log in to the profile").
+    r"xbox oyun hesaplar[ıi]",
+    re.I,
+)
+#: "Türkiye'de etkinleştirilebilir", "Türkiye hesaplarıyla uyumlu" (gifts),
+#: "… dışında her bölgede etkinleşir; Türkiye hesabında çalışır".
+_TIRINITI_TR = re.compile(
+    r"T[üu]rkiye'de etkinle[şs]tirilebilir|"
+    r"T[üu]rkiye hesa[bp]\w*\s+(?:uyumlu|[çc]al[ıi][şs][ıi]r)",
     re.I,
 )
 
 
 #: "V-Rally 4 Steam Key", "The Sims 4 Cottage Living EA App Key (Global)".
 _TIRINITI_KEY_SUFFIX = re.compile(
-    r"\s+(?:Steam|Epic Games|EA App|Ubisoft Connect|GOG)?\s*(?:CD\s*)?Key"
+    r"\s+(?:Steam|Epic Games|EA App|Ubisoft Connect|GOG)?\s*(?:CD\s*)?(?:Key|Gift)"
     r"(?:\s*\((?:Global|T[üu]rkiye|TR|EU)\))?$",
     re.I,
 )
@@ -454,7 +463,7 @@ def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
         out.rejected("not a key (account or service)")
     drm = drm_from_text(title)
     region = None
-    if re.search(r"T[üu]rkiye'de etkinle[şs]tirilebilir", text):
+    if _TIRINITI_TR.search(text):
         region = "TR"
     elif re.search(r"\b(?:global|t[üu]m d[üu]nya)\b", text, re.I):
         region = "GLOBAL"
