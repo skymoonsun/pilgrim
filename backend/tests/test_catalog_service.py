@@ -12,11 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.crawlers.catalog.discovery import (
+    DiscoveryError,
     FetchResult,
     ShopifyDiscovery,
     SitemapDiscovery,
 )
-from app.crawlers.catalog.product import CatalogProduct
+from app.crawlers.catalog.product import LISTING_SUFFIX, CatalogProduct
 from app.crawlers.catalog.profiles import StoreProfile
 from app.models.catalog import CatalogItem, CatalogPage, CatalogRun, CatalogSource
 from app.models.enums import CatalogRunStatus
@@ -316,6 +317,121 @@ async def test_a_parse_error_is_not_retried(factory, profiles, settings):
     run = await last_run(factory)
     assert run.status == CatalogRunStatus.SUCCEEDED
     assert (run.pages_done, run.pages_failed) == (1, 1)
+
+
+LIST = f"{BASE}/api/list?page="
+
+
+def parse_with_listing(url: str, html: str) -> list[CatalogProduct]:
+    """Listing pages hold JSON entries; a ``gate`` page shows no product."""
+    if url.startswith(LIST):
+        return [
+            CatalogProduct(
+                url=entry["url"] + LISTING_SUFFIX, title=entry["name"], name=entry["name"],
+                price=Decimal(entry["price"]), currency="EUR", in_stock=True, drm="steam",
+                region="EU", offer_type="key", product_type="game",
+            )
+            for entry in json.loads(html)
+        ]
+    if json.loads(html).get("gate"):
+        return [CatalogProduct(url=url).rejected("age gate")]
+    return parse_test_page(url, html)
+
+
+async def count_listing(fetch) -> list[str]:
+    result = await fetch(f"{BASE}/api/list?count")
+    if not result.ok:
+        raise DiscoveryError("listing count failed")
+    return [f"{LIST}{n}" for n in range(1, int(result.text()) + 1)]
+
+
+LISTING_PROFILE = StoreProfile(
+    slug="teststore",
+    name="Test Store",
+    base_url=BASE,
+    currency="EUR",
+    discovery=SitemapDiscovery(urls=(f"{BASE}/sitemap.xml",), include=(r"/p/",)),
+    parse_page=parse_with_listing,
+    delay_seconds=0,
+    listing_urls=count_listing,
+    listing_pattern=r"/api/list\?page=",
+    listing_fills=("age gate",),
+)
+
+
+def listing(*entries: tuple[str, str]) -> bytes:
+    return json.dumps([{"url": f"{BASE}/p/{n}", "name": f"Game {n}", "price": p} for n, p in entries]).encode()
+
+
+def gated() -> bytes:
+    return json.dumps({"gate": True}).encode()
+
+
+async def test_listing_entry_stands_in_only_for_a_gated_or_unread_page(factory, profiles, settings):
+    profiles["teststore"] = LISTING_PROFILE
+    store = FakeStore(
+        pages={
+            f"{BASE}/sitemap.xml": (200, sitemap(f"{BASE}/p/1", f"{BASE}/p/2", f"{BASE}/p/3")),
+            f"{BASE}/p/1": (200, gated()),
+            f"{BASE}/p/2": (200, product_page("Game Two", "5.00")),
+            f"{BASE}/p/3": (200, product_page("Game Three", "4.00", region="LATAM")),
+            f"{BASE}/api/list?count": (200, b"2"),
+            f"{LIST}1": (200, listing(("1", "7.00"), ("2", "4.50"))),
+            f"{LIST}2": (200, listing(("3", "3.00"), ("4", "6.00"))),
+        }
+    )
+    await activate(factory)
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=Clock())
+
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.SUCCEEDED
+    # p/1: gated page, its listing entry; p/2: the page wins; p/3: the page
+    # was read and refused (region), so the listing may not bring it back;
+    # p/4: only in the listing.
+    assert [(i["id"], i["url"], i["price"]) for i in feed(settings)["items"]] == [
+        (f"{BASE}/p/1{LISTING_SUFFIX}", f"{BASE}/p/1", "7.00"),
+        (f"{BASE}/p/2", f"{BASE}/p/2", "5.00"),
+        (f"{BASE}/p/4{LISTING_SUFFIX}", f"{BASE}/p/4", "6.00"),
+    ]
+    assert run.items_ok == 1  # listing entries are counted apart
+
+
+async def test_listing_entries_survive_moving_pages_and_drop_when_unlisted(factory, profiles, settings):
+    profiles["teststore"] = LISTING_PROFILE
+    store = FakeStore(
+        pages={
+            f"{BASE}/sitemap.xml": (200, sitemap(f"{BASE}/p/1")),
+            f"{BASE}/p/1": (200, gated()),
+            f"{BASE}/api/list?count": (200, b"2"),
+            f"{LIST}1": (200, listing(("1", "7.00"), ("5", "2.00"))),
+            f"{LIST}2": (200, listing(("6", "8.00"))),
+        }
+    )
+    await activate(factory)
+    clock = Clock()
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+
+    # Next day a new entry pushes p/1 to the second page; p/5 left the store.
+    store.pages[f"{LIST}1"] = (200, listing(("0", "1.00"), ("6", "8.00")))
+    store.pages[f"{LIST}2"] = (200, listing(("1", "6.50")))
+    clock.now = T0 + timedelta(hours=25)
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+    assert [(i["id"], i["price"]) for i in feed(settings)["items"]] == [
+        (f"{BASE}/p/0{LISTING_SUFFIX}", "1.00"),
+        (f"{BASE}/p/1{LISTING_SUFFIX}", "6.50"),
+        (f"{BASE}/p/6{LISTING_SUFFIX}", "8.00"),
+    ]
+
+    # The day after, the listing cannot be counted: the known listing pages
+    # are read again and nothing is lost.
+    store.pages[f"{BASE}/api/list?count"] = (500, b"oops")
+    clock.now = T0 + timedelta(hours=49)
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.SUCCEEDED
+    assert run.started_at.replace(tzinfo=UTC) == clock.now
+    live = sorted(k for k, row in (await items(factory)).items() if k.endswith(LISTING_SUFFIX) and not row.gone)
+    assert live == [f"{BASE}/p/{n}{LISTING_SUFFIX}" for n in ("0", "1", "6")]
 
 
 async def test_challenge_page_counts_as_blocked():

@@ -44,7 +44,7 @@ from app.crawlers.catalog.discovery import (
     discover_sitemap,
     page_links,
 )
-from app.crawlers.catalog.product import CatalogProduct
+from app.crawlers.catalog.product import LISTING_SUFFIX, CatalogProduct
 from app.crawlers.catalog.profiles import PROFILES, StoreProfile
 from app.models.catalog import CatalogItem, CatalogPage, CatalogRun, CatalogSource
 from app.models.enums import CatalogRunStatus
@@ -259,6 +259,31 @@ async def _list_pages(ctx: RunContext, urls: list[str]) -> int:
     return len(urls)
 
 
+async def _list_listing_pages(ctx: RunContext) -> None:
+    """Queue the store's listing pages (see ``StoreProfile.listing_urls``).
+
+    When the listing cannot be counted, the listing pages of earlier runs
+    are queued again, so their products are not dropped for a day.
+    """
+    profile = ctx.profile
+    if profile.listing_urls is None:
+        return
+    try:
+        urls = await profile.listing_urls(ctx.fetch)
+    except DiscoveryError as exc:
+        logger.warning("Catalog listing of %s not counted: %s", ctx.source.slug, exc)
+        ctx.count("error: listing discovery")
+        known = (
+            await ctx.session.execute(
+                select(CatalogPage.url).where(
+                    CatalogPage.source_id == ctx.source.id, CatalogPage.gone.is_(False)
+                )
+            )
+        ).scalars().all()
+        urls = [u for u in known if profile.is_listing(u)]
+    await _list_pages(ctx, urls)
+
+
 async def _discover(ctx: RunContext) -> None:
     spec = ctx.profile.discovery
     run = ctx.run
@@ -279,6 +304,7 @@ async def _discover(ctx: RunContext) -> None:
     if isinstance(spec, SitemapDiscovery):
         urls = await discover_sitemap(spec, ctx.fetch)
         await _list_pages(ctx, urls)
+        await _list_listing_pages(ctx)
     elif isinstance(spec, LinkDiscovery):
         found: list[str] = []
         for start_url in spec.start_urls:
@@ -332,8 +358,13 @@ async def _store_items(
     products: list[CatalogProduct],
     *,
     now: datetime,
+    mark_stale: bool = True,
 ) -> None:
-    """Upsert the page's offers; offers it no longer shows are gone."""
+    """Upsert the page's offers; offers it no longer shows are gone.
+
+    ``mark_stale=False`` for a listing page: its products move between
+    listing pages, so :func:`_finish` drops the ones no page showed.
+    """
     session, source = ctx.session, ctx.source
     by_key = {p.url[:1000]: p for p in products}
     keys = list(by_key)
@@ -368,12 +399,18 @@ async def _store_items(
             item.page_id = page.id if page else item.page_id
             item.gone = False
             item.last_seen_at = now
-        if product.skip:
+        if not mark_stale:
+            # Listing entries are counted apart: most repeat a product page.
+            skip = product.skip
+            ctx.count(f"listing skip: {skip[:70]}" if skip else "listing")
+        elif product.skip:
             ctx.count(f"skip: {product.skip[:80]}")
             ctx.run.items_skipped += 1
         else:
             ctx.count("listed")
             ctx.run.items_ok += 1
+    if not mark_stale:
+        return
     # Offers of this page (or, for a JSON catalogue, of the source) that
     # were not read this time are gone.
     stale = update(CatalogItem).where(
@@ -466,11 +503,13 @@ async def _crawl_page(ctx: RunContext, page: CatalogPage) -> None:
         ctx.count(f"error: parse {type(exc).__name__}")
         return
     spec = ctx.profile.discovery
-    if isinstance(spec, LinkDiscovery) and run.pages_listed < ctx.profile.max_urls:
+    listing = ctx.profile.is_listing(page.url)
+    room = run.pages_listed < ctx.profile.max_urls
+    if isinstance(spec, LinkDiscovery) and not listing and room:
         links = page_links(spec, page.url, text)
         if links:
             await _add_links(ctx, links)
-    await _store_items(ctx, page, products, now=now)
+    await _store_items(ctx, page, products, now=now, mark_stale=not listing)
     page.last_ok_at = now
     page.error_count = 0
     page.last_error = None
@@ -564,6 +603,26 @@ async def _finish(ctx: RunContext) -> None:
                 CatalogPage.source_id == source.id,
                 CatalogPage.gone.is_(False),
                 or_(CatalogPage.listed_run_id.is_(None), CatalogPage.listed_run_id != run.id),
+            )
+            .values(gone=True)
+            .execution_options(synchronize_session=False)
+        )
+    if ctx.profile.listing_urls is not None:
+        # Listing entries no listing page showed this run are gone (only
+        # where their last listing page was read: a failed page keeps them).
+        read_ok = select(CatalogPage.id).where(
+            CatalogPage.source_id == source.id,
+            CatalogPage.listed_run_id == run.id,
+            CatalogPage.last_ok_at >= run.started_at,
+        )
+        await session.execute(
+            update(CatalogItem)
+            .where(
+                CatalogItem.source_id == source.id,
+                CatalogItem.gone.is_(False),
+                CatalogItem.key.like(f"%{LISTING_SUFFIX}"),
+                CatalogItem.last_seen_at < run.started_at,
+                CatalogItem.page_id.in_(read_ok),
             )
             .values(gone=True)
             .execution_options(synchronize_session=False)
@@ -681,6 +740,42 @@ FEED_FIELDS = (
 )
 
 
+async def _covered_by_pages(
+    session: AsyncSession,
+    source: CatalogSource,
+    items: list[CatalogItem],
+    *,
+    since: datetime,
+) -> set[str]:
+    """Keys of listing entries whose product page speaks for the product.
+
+    A listing entry stands in only for a page skipped for a reason in the
+    profile's ``listing_fills`` (GamersGate's age check) or a page not read
+    (yet); a page read otherwise, priced or skipped, wins.
+    """
+    listing = [i.key for i in items if i.key.endswith(LISTING_SUFFIX)]
+    if not listing:
+        return set()
+    profile = PROFILES.get(source.slug)
+    fills = profile.listing_fills if profile else ()
+    page_keys = {key[: -len(LISTING_SUFFIX)]: key for key in listing}
+    covered: set[str] = set()
+    names = list(page_keys)
+    for start in range(0, len(names), CHUNK):
+        rows = await session.execute(
+            select(CatalogItem.key, CatalogItem.skip).where(
+                CatalogItem.source_id == source.id,
+                CatalogItem.key.in_(names[start : start + CHUNK]),
+                CatalogItem.gone.is_(False),
+                CatalogItem.last_seen_at >= since,
+            )
+        )
+        for key, skip in rows.all():
+            if not (skip and skip.startswith(fills)):
+                covered.add(page_keys[key])
+    return covered
+
+
 async def feed_items(session: AsyncSession, source: CatalogSource, *, now: datetime) -> list[dict[str, Any]]:
     """The source's sellable offers read within its TTL."""
     since = now - timedelta(hours=source.item_ttl_hours)
@@ -696,13 +791,21 @@ async def feed_items(session: AsyncSession, source: CatalogSource, *, now: datet
         )
         .order_by(CatalogItem.key)
     )
+    listed = list(rows.scalars())
+    covered = await _covered_by_pages(session, source, listed, since=since)
     items: list[dict[str, Any]] = []
-    for item in rows.scalars():
+    for item in listed:
+        if item.key in covered:
+            continue
         row: dict[str, Any] = {"id": item.key}
         for name in FEED_FIELDS:
             value = getattr(item, name)
             if name in ("price", "original_price") and value is not None:
                 value = f"{value:.2f}"
+            elif name == "url" and str(value).endswith(LISTING_SUFFIX):
+                # The shopper's link is the product page; the key keeps
+                # the suffix apart from the page's own item.
+                value = value[: -len(LISTING_SUFFIX)]
             if value is not None:
                 row[name] = value
         items.append(row)

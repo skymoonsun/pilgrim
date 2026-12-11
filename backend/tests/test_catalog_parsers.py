@@ -488,6 +488,41 @@ def test_gamersgate_age_check_page_is_told_apart_from_its_popup():
     assert parse("gamersgate", gate).skip == "age check page (no price shown)"
 
 
+GG_LISTING = "https://www.gamersgate.com/api/games/?activations={}&sort=alphabetically&per_page=90&page=1"
+
+
+def test_gamersgate_listing_page_reads_every_entry():
+    # From a German address a mature game's page is the birth-date form;
+    # the listing still prices it (live: Doomies, 2026-12-11).
+    body = json.dumps({"number_of_pages": 1, "catalog": [
+        {"id": 23459997, "name": "Doomies", "link": "/product/doomies/", "raw_price": "8.49",
+         "baseprice": "&#8364; 9.99", "currency_code": "EUR", "labels": {"discount": "-15%"},
+         "is_available": True, "required_age": 18},
+        {"id": 26406069, "name": "Cronos: Lazarus", "link": "/product/cronos-lazarus/", "raw_price": "9.99",
+         "baseprice": "&#8364; 9.99", "currency_code": "EUR", "labels": {"dlc": "DLC"}, "is_available": True},
+        {"id": 3, "name": "Blind Descent", "link": "/product/blind-descent/", "raw_price": "999.00",
+         "baseprice": "&#8364; 999.00", "currency_code": "EUR", "labels": {}, "is_available": True},
+    ]})
+    rows = PROFILES["gamersgate"].parse_page(GG_LISTING.format(1), body)
+    assert [(r.url, r.name, r.price, r.original_price, r.drm, r.region, r.product_type, r.skip) for r in rows] == [
+        ("https://www.gamersgate.com/product/doomies/#listing", "Doomies", Decimal("8.49"), Decimal("9.99"),
+         "steam", "EU", "game", None),
+        ("https://www.gamersgate.com/product/cronos-lazarus/#listing", "Cronos: Lazarus", Decimal("9.99"), None,
+         "steam", "EU", "dlc", None),
+        ("https://www.gamersgate.com/product/blind-descent/#listing", "Blind Descent", Decimal("999.00"), None,
+         "steam", "EU", "game", "placeholder price (999.00 EUR)"),
+    ]
+    gog = PROFILES["gamersgate"].parse_page(GG_LISTING.format(17), body)
+    assert {r.drm for r in gog} == {"gog"}
+
+
+def test_gamersgate_listing_fills_only_the_age_check():
+    profile = PROFILES["gamersgate"]
+    assert profile.is_listing(GG_LISTING.format(1))
+    assert not profile.is_listing("https://www.gamersgate.com/product/doomies/")
+    assert profile.listing_fills == ("age check page (no price shown)",)
+
+
 def test_tiriniti_offline_account_is_not_a_key():
     html = crumbs("Ana Sayfa", "Tüm Oyunlar", "Home Sweet Home") + ld(
         {"@type": "Product", "name": "Home Sweet Home",
