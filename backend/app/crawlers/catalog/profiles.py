@@ -494,6 +494,10 @@ GAMERSGATE_AGE_GATE = FormGate(
 
 
 GAMERSGATE_AGE_SKIP = "age check page (no price shown)"
+#: The product's price box on sale: full price, then the sale price.
+_GAMERSGATE_PRICE_BOX = re.compile(
+    r'catalog-item--full-price">([^<]+)</div>\s*<span>([^<]+)</span>'
+)
 #: GamersGate's catalogue as its own listing serves it (``/games/`` reads
 #: the same JSON), one launcher filter at a time: ``activations`` id → DRM.
 #: From a German address a mature game's page is only the birth-date form,
@@ -584,10 +588,17 @@ def parse_gamersgate(url: str, html: str) -> list[CatalogProduct]:
     page = read_page(url, html)
     out = base_product(page, currency="EUR")
     if _GAMERSGATE_AGE_PAGE.search(html):
-        # Mature games show a birth-date form instead of the product; the
-        # crawler does not fill it in. The listing's entry stands in.
+        # Mature games show a birth-date form instead of the product. The
+        # fetch answers it (GAMERSGATE_AGE_GATE); when it could not, the
+        # listing's entry stands in.
         out.skip = None
         out.rejected(GAMERSGATE_AGE_SKIP)
+    box = _GAMERSGATE_PRICE_BOX.search(html)
+    if box and out.price is not None:
+        full = parse_price(html_lib.unescape(box.group(1)))
+        shown = parse_price(html_lib.unescape(box.group(2)))
+        if shown == out.price and full is not None and full > out.price:
+            out.original_price = full
     text = page.text
     drm = drm_from_text(_label(text, "DRM"))
     platform = _label(text, "Platform") or ""

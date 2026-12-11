@@ -308,6 +308,26 @@ def test_gamersgate_region_from_country_list():
     assert (p.skip, p.drm, p.region, p.price) == (None, "steam", "GLOBAL", Decimal("36.99"))
 
 
+def gamersgate_sale_page(full: str, shown: str, price: str = "2.36") -> str:
+    # live: Doomies after the age check, 2026-12-11
+    return ld({"@type": "Product", "name": "Doomies", "sku": "23459870",
+               "offers": {"price": price, "priceCurrency": "EUR", "availability": "InStock"}}) + (
+        '<div class="catalog-item--price"> <div class="catalog-item--full-price">'
+        f"&#8364;{full}</div> <span>&#8364;{shown}</span> </div>"
+        "<dt>DRM</dt><dd>Steam</dd><p>Activates in Germany</p>"
+    )
+
+
+def test_gamersgate_page_reads_the_full_price_next_to_the_sale_price():
+    p = parse("gamersgate", gamersgate_sale_page("5.89", "2.36"))
+    assert (p.price, p.original_price) == (Decimal("2.36"), Decimal("5.89"))
+
+
+def test_gamersgate_full_price_of_another_box_is_not_taken():
+    # A price box whose sale price is not the product's own (another card).
+    assert parse("gamersgate", gamersgate_sale_page("19.99", "9.99")).original_price is None
+
+
 def test_gamersgate_not_activating_in_germany_is_skipped():
     html = ld({"@type": "Product", "name": "X", "offers": {"price": "9.99", "priceCurrency": "EUR"}}) + (
         "<dt>DRM</dt><dd>Steam</dd><p>Does not activate in Germany</p>"
