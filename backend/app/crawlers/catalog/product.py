@@ -26,6 +26,11 @@ DRM_KEYS: frozenset[str] = frozenset(
 )
 
 
+#: URL (and item key) suffix of a product read from a store's listing page,
+#: not its own page: ``https://store/product/x/#listing``.
+LISTING_SUFFIX = "#listing"
+
+
 @dataclass
 class CatalogProduct:
     """One product page (or one JSON catalogue entry) of a store.

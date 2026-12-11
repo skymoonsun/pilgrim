@@ -21,18 +21,26 @@ from __future__ import annotations
 import html as html_lib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from app.crawlers.catalog.discovery import (
     Discovery,
+    DiscoveryError,
+    Fetch,
     LinkDiscovery,
     ShopifyDiscovery,
     SitemapDiscovery,
 )
-from app.crawlers.catalog.product import CatalogProduct, strip_patterns, tidy
+from app.crawlers.catalog.product import (
+    LISTING_SUFFIX,
+    CatalogProduct,
+    strip_patterns,
+    tidy,
+)
 from app.crawlers.catalog.regions import (
     codes_to_region,
     country_names_to_codes,
@@ -56,6 +64,8 @@ from app.crawlers.catalog.structured import (
 
 PageParser = Callable[[str, str], list[CatalogProduct]]
 ShopifyParser = Callable[[dict[str, Any], str], list[CatalogProduct]]
+#: Every listing page URL of a store (may fetch the first pages to count).
+ListingUrls = Callable[[Fetch], Awaitable[list[str]]]
 
 #: Scrapling static-fetch options shared by every store.
 DEFAULT_FETCH_OPTIONS: dict[str, Any] = {
@@ -82,6 +92,17 @@ class StoreProfile:
     #: Hard cap of product pages per run (guards a runaway sitemap).
     max_urls: int = 30000
     fetch_options: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_FETCH_OPTIONS))
+    #: The store's own listing pages (read at discovery, crawled like
+    #: product pages). ``parse_page`` reads them too; their products carry
+    #: :data:`LISTING_SUFFIX` and stand in for a product page skipped for a
+    #: reason in ``listing_fills`` (or never read).
+    listing_urls: ListingUrls | None = None
+    listing_pattern: str | None = None
+    listing_fills: tuple[str, ...] = ()
+
+    def is_listing(self, url: str) -> bool:
+        pattern = self.listing_pattern
+        return pattern is not None and re.search(pattern, url) is not None
 
 
 # ── shared helpers ─────────────────────────────────────────────────────
@@ -446,14 +467,101 @@ def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
 _GAMERSGATE_AGE_PAGE = re.compile(r'id="check-age-form"\s+data-popup=""')
 
 
+GAMERSGATE_AGE_SKIP = "age check page (no price shown)"
+#: GamersGate's catalogue as its own listing serves it (``/games/`` reads
+#: the same JSON), one launcher filter at a time: ``activations`` id → DRM.
+#: From a German address a mature game's page is only the birth-date form,
+#: but the listing still shows its price.
+GAMERSGATE_LISTING = "https://www.gamersgate.com/api/games/"
+GAMERSGATE_ACTIVATIONS: dict[str, str] = {
+    "1": "steam",
+    "17": "gog",
+    "44": "epic",
+    "19": "rockstar",
+    "48": "ubisoft",
+}
+GAMERSGATE_PER_PAGE = 90
+
+
+def _gamersgate_listing_url(activation: str, page: int) -> str:
+    return (
+        f"{GAMERSGATE_LISTING}?activations={activation}&sort=alphabetically"
+        f"&per_page={GAMERSGATE_PER_PAGE}&page={page}"
+    )
+
+
+async def gamersgate_listing_urls(fetch: Fetch) -> list[str]:
+    """Every listing page of every launcher filter (first pages say how many)."""
+    urls: list[str] = []
+    for activation in GAMERSGATE_ACTIVATIONS:
+        first = _gamersgate_listing_url(activation, 1)
+        result = await fetch(first)
+        if not result.ok:
+            reason = result.error or result.status
+            raise DiscoveryError(f"listing {activation}: {reason}")
+        try:
+            pages = int(json.loads(result.text()).get("number_of_pages") or 0)
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise DiscoveryError(f"listing {activation}: not JSON ({exc})") from exc
+        pages = min(pages, 400)
+        urls.extend(_gamersgate_listing_url(activation, n) for n in range(1, pages + 1))
+    return urls
+
+
+def parse_gamersgate_listing(url: str, body: str) -> list[CatalogProduct]:
+    """One listing page: its products, priced as the listing shows them.
+
+    No regions here: a product the German storefront sells activates in
+    Germany, so it is listed as EU (the product page, when it shows, has
+    the full list and wins).
+    """
+    activation = (parse_qs(urlsplit(url).query).get("activations") or [""])[0]
+    drm = GAMERSGATE_ACTIVATIONS.get(activation)
+    data = json.loads(body)
+    rows: list[CatalogProduct] = []
+    for entry in data.get("catalog") or []:
+        if not isinstance(entry, dict) or not entry.get("link"):
+            continue
+        name = tidy(html_lib.unescape(str(entry.get("name") or ""))) or None
+        labels = entry.get("labels") or {}
+        dlc = isinstance(labels, dict) and bool(labels.get("dlc"))
+        available = entry.get("is_available")
+        baseprice = html_lib.unescape(str(entry.get("baseprice") or ""))
+        out = CatalogProduct(
+            url=f"https://www.gamersgate.com{entry['link']}{LISTING_SUFFIX}",
+            title=name,
+            name=name,
+            external_id=str(entry["id"]) if entry.get("id") is not None else None,
+            price=parse_price(entry.get("raw_price")),
+            original_price=parse_price(baseprice),
+            currency=str(entry.get("currency_code") or "").upper() or None,
+            in_stock=bool(available) if available is not None else None,
+            image=entry.get("image") or None,
+            product_type="dlc" if dlc else None,
+        )
+        if out.currency != "EUR":
+            out.rejected(f"currency {out.currency or '?'}")
+        if out.price is None or out.price <= 0:
+            out.rejected("no price")
+        elif out.price >= PLACEHOLDER_PRICE["EUR"]:
+            out.rejected(f"placeholder price ({out.price} EUR)")
+        full = out.original_price
+        if full is not None and out.price is not None and full <= out.price:
+            out.original_price = None
+        rows.append(_finish(out, drm=drm, region="EU"))
+    return rows
+
+
 def parse_gamersgate(url: str, html: str) -> list[CatalogProduct]:
+    if url.startswith(GAMERSGATE_LISTING):
+        return parse_gamersgate_listing(url, html)
     page = read_page(url, html)
     out = base_product(page, currency="EUR")
     if _GAMERSGATE_AGE_PAGE.search(html):
         # Mature games show a birth-date form instead of the product; the
-        # crawler does not fill it in, so the page has no price for us.
+        # crawler does not fill it in. The listing's entry stands in.
         out.skip = None
-        out.rejected("age check page (no price shown)")
+        out.rejected(GAMERSGATE_AGE_SKIP)
     text = page.text
     drm = drm_from_text(_label(text, "DRM"))
     platform = _label(text, "Platform") or ""
@@ -918,6 +1026,9 @@ PROFILES: dict[str, StoreProfile] = {
                 include=(r"/product/",),
             ),
             parse_page=parse_gamersgate,
+            listing_urls=gamersgate_listing_urls,
+            listing_pattern=r"^https://www\.gamersgate\.com/api/games/\?",
+            listing_fills=(GAMERSGATE_AGE_SKIP,),
         ),
         StoreProfile(
             slug="indiegala",
