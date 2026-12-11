@@ -395,20 +395,46 @@ _TIRINITI_ACCOUNT = re.compile(
 )
 
 
+#: "V-Rally 4 Steam Key", "The Sims 4 Cottage Living EA App Key (Global)".
+_TIRINITI_KEY_SUFFIX = re.compile(
+    r"\s+(?:Steam|Epic Games|EA App|Ubisoft Connect|GOG)?\s*(?:CD\s*)?Key"
+    r"(?:\s*\((?:Global|T[üu]rkiye|TR|EU)\))?$",
+    re.I,
+)
+
+
+def _tiriniti_product_text(page: Page) -> str:
+    """Text of the product itself: from the summary to the related products.
+
+    The related-products strip below carries other products' blurbs (an
+    Xbox Game Pass account: "giriş bilgileri hesabınızda görünür"), which
+    must not make a key page an account or set its region.
+    """
+    html = page.html
+    start = html.find('class="summary entry-summary"')
+    end = html.find('<section class="related products"')
+    if end < 0:
+        end = len(html)
+    if start < 0 or start > end:
+        start = 0
+    return page_text(html[start:end])
+
+
 def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
     page = read_page(url, html)
     out = base_product(page, currency="TRY")
     title = out.title or ""
     description = str((page.product or {}).get("description") or "")
-    if _TIRINITI_ACCOUNT.search(description) or _TIRINITI_ACCOUNT.search(page.text):
+    text = _tiriniti_product_text(page)
+    if _TIRINITI_ACCOUNT.search(description) or _TIRINITI_ACCOUNT.search(text):
         out.rejected("not a key (account or service)")
     drm = drm_from_text(title)
     region = None
-    if re.search(r"T[üu]rkiye'de etkinle[şs]tirilebilir", page.text):
+    if re.search(r"T[üu]rkiye'de etkinle[şs]tirilebilir", text):
         region = "TR"
-    elif re.search(r"\b(?:global|t[üu]m d[üu]nya)\b", page.text, re.I):
+    elif re.search(r"\b(?:global|t[üu]m d[üu]nya)\b", text, re.I):
         region = "GLOBAL"
-    out.name = strip_patterns(title, [re.compile(r"\s+(?:Steam|Epic Games|EA App|Ubisoft Connect|GOG)?\s*(?:CD\s*)?Key$", re.I)])
+    out.name = strip_patterns(title, [_TIRINITI_KEY_SUFFIX])
     return [_finish(out, drm=drm, region=region)]
 
 

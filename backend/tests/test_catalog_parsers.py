@@ -576,6 +576,53 @@ def test_premium_empty_product_type_reads_the_title(title, skip, product_type, d
     assert (p.skip, p.product_type, p.drm) == (skip, product_type, drm)
 
 
+TIRINITI_RELATED = (
+    '<section class="related products"><ul><li class="product">'
+    '<div class="product-short-description">Xbox Game Pass for PC — Xbox anında teslim. '
+    "Ödeme onaylanınca giriş bilgileri hesabınızda görünür. (Global)</div></li></ul></section>"
+)
+
+
+def test_tiriniti_key_is_not_judged_by_the_related_products():
+    # The related-products strip lists accounts ("giriş bilgileri"); the key
+    # page itself says nothing of the kind (live: Sims 4 Cottage Living).
+    html = (
+        crumbs("Ana Sayfa", "Tüm Oyunlar", "Behind the Frame Steam Key")
+        + ld({"@type": "Product", "name": "Behind the Frame: The Finest Scenery Steam Key",
+              "description": "Behind the Frame Steam Key Tiriniti güvencesiyle.",
+              "offers": [{"@type": "Offer", "priceSpecification": [{"price": "89.00", "priceCurrency": "TRY"}]}]})
+        + '<div class="summary entry-summary"><h1>Behind the Frame Steam Key</h1>'
+        + "<p>Türkiye'de etkinleştirilebilir.</p></div>"
+        + TIRINITI_RELATED
+    )
+    p = parse("tiriniti", html)
+    assert (p.skip, p.region) == (None, "TR")
+
+
+def test_tiriniti_name_drops_the_key_and_region_suffix():
+    html = (
+        crumbs("Ana Sayfa", "Tüm Oyunlar", "The Sims 4 Cottage Living")
+        + ld({"@type": "Product", "name": "The Sims 4 Cottage Living EA App Key (Global)",
+              "offers": [{"@type": "Offer", "priceSpecification": [{"price": "1870.00", "priceCurrency": "TRY"}]}]})
+        + '<div class="summary entry-summary"><h1>The Sims 4 Cottage Living EA App Key (Global)</h1></div>'
+        + TIRINITI_RELATED
+    )
+    p = parse("tiriniti", html)
+    assert (p.skip, p.name, p.drm, p.region) == (None, "The Sims 4 Cottage Living", "ea", "GLOBAL")
+
+
+def test_tiriniti_account_is_still_read_from_the_product_area():
+    html = (
+        crumbs("Ana Sayfa", "Tüm Oyunlar", "Serious Sam 3: BFE")
+        + ld({"@type": "Product", "name": "Serious Sam 3: BFE",
+              "offers": [{"@type": "Offer", "priceSpecification": [{"price": "99.00", "priceCurrency": "TRY"}]}]})
+        + '<div class="summary entry-summary"><h1>Serious Sam 3: BFE</h1></div>'
+        + "<div class=\"woocommerce-tabs\"><p>“Steam” hesabı olarak teslim edilir.</p></div>"
+        + TIRINITI_RELATED
+    )
+    assert parse("tiriniti", html).skip == "not a key (account or service)"
+
+
 def test_tiriniti_account_named_only_in_the_delivery_notes():
     html = crumbs("Ana Sayfa", "Tüm Oyunlar", "Apewar") + ld(
         {"@type": "Product", "name": "Apewar", "description": "Apewar bir strateji oyunudur.",
