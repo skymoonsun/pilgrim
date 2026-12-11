@@ -17,6 +17,7 @@ A page the store failed to serve (5xx, timeout) gets one more try
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
@@ -113,39 +115,120 @@ def looks_blocked(status: int, body: bytes) -> bool:
     return False
 
 
+#: A gate answer the store did not take is tried again this long after.
+GATE_RETRY_SECONDS = 900.0
+
+
+@dataclass
+class _Visit:
+    """A gated store's cookies, kept for this process (ticks reuse them)."""
+
+    cookies: dict[str, str] = field(default_factory=dict)
+    next_answer: float = 0.0
+
+
+_VISITS: dict[str, _Visit] = {}
+
+
+def _response_cookies(response: Any) -> dict[str, str]:
+    cookies = getattr(response, "cookies", None) or {}
+    if isinstance(cookies, dict):
+        return {str(k): str(v) for k, v in cookies.items()}
+    pairs = (c for c in cookies if "name" in c and "value" in c)
+    return {str(c["name"]): str(c["value"]) for c in pairs}
+
+
+def _fetch_result(url: str, response: Any) -> FetchResult:
+    body = response.body
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    body = bytes(body or b"")
+    status = int(getattr(response, "status", 0) or 0)
+    return FetchResult(
+        url=url,
+        status=status,
+        body=body,
+        blocked=looks_blocked(status, body),
+        encoding=getattr(response, "encoding", None) or None,
+    )
+
+
 def scrapling_fetch(profile: StoreProfile, delay_seconds: float, *, timeout: float | None = None) -> Fetch:
-    """A polite fetch for one store: Scrapling static fetcher + delay."""
-    from app.crawlers.factory import create_fetcher, fetch_off_loop
+    """A polite fetch for one store: Scrapling static fetcher + delay.
+
+    A store with a :class:`~app.crawlers.catalog.gate.FormGate` gets its
+    cookies kept and sent back (to the gate's host only); a gated page is
+    answered once, then read again. An answer the store refuses is not
+    repeated for ``GATE_RETRY_SECONDS``.
+    """
+    from app.crawlers import factory
     from app.models.enums import ScraperProfile
 
     options = {**profile.fetch_options, "retries": 1}
     if timeout is not None:
         options["timeout"] = timeout
-    fetcher = create_fetcher(ScraperProfile.FETCHER, options)
+    fetcher = factory.create_fetcher(ScraperProfile.FETCHER, options)
     last_call = [0.0]
+    gate = profile.gate
+    visit = _VISITS.setdefault(profile.slug, _Visit()) if gate else None
+    gate_host = urlsplit(gate.action).hostname if gate else None
 
-    async def fetch(url: str) -> FetchResult:
+    async def call(method: str, url: str, **kwargs: Any) -> Any:
         wait = last_call[0] + delay_seconds - time.monotonic()
         if wait > 0:
             await asyncio.sleep(wait)
         last_call[0] = time.monotonic()
+        keep = visit is not None and urlsplit(url).hostname == gate_host
+        if keep and visit.cookies:
+            kwargs["cookies"] = dict(visit.cookies)
+        request = functools.partial(getattr(fetcher, method), url, **kwargs)
         try:
-            response = await fetch_off_loop(fetcher, url)
-        except Exception as exc:  # network errors, timeouts
-            return FetchResult(url=url, status=0, body=b"", error=f"{type(exc).__name__}: {exc}"[:300])
+            response = await asyncio.get_running_loop().run_in_executor(None, request)
         finally:
             last_call[0] = time.monotonic()
-        body = response.body
-        if isinstance(body, str):
-            body = body.encode("utf-8")
+        if keep:
+            visit.cookies.update(_response_cookies(response))
+        return response
+
+    async def get(url: str) -> FetchResult:
+        try:
+            return _fetch_result(url, await call("get", url))
+        except Exception as exc:  # network errors, timeouts
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            return FetchResult(url=url, status=0, body=b"", error=error)
+
+    async def answer(url: str, page: bytes) -> bool:
+        assert gate is not None
+        parts = urlsplit(url)
+        headers = {"Referer": url, "Origin": f"{parts.scheme}://{parts.netloc}"}
+        token = gate.csrf_token(page)
+        if token:
+            headers["X-CSRFToken"] = token
+        try:
+            fields = dict(gate.fields)
+            response = await call("post", gate.action, data=fields, headers=headers)
+        except Exception as exc:
+            kind = type(exc).__name__
+            logger.warning("%s: gate answer failed: %s: %s", profile.slug, kind, exc)
+            return False
         status = int(getattr(response, "status", 0) or 0)
-        return FetchResult(
-            url=url,
-            status=status,
-            body=bytes(body or b""),
-            blocked=looks_blocked(status, bytes(body or b"")),
-            encoding=getattr(response, "encoding", None) or None,
-        )
+        logger.info("%s: answered the gate form (HTTP %s)", profile.slug, status)
+        return 200 <= status < 300
+
+    async def fetch(url: str) -> FetchResult:
+        result = await get(url)
+        if gate is None or visit is None or result.status != 200:
+            return result
+        if not gate.shows(result.body):
+            return result
+        now = time.monotonic()
+        if now < visit.next_answer:
+            return result
+        visit.next_answer = now + GATE_RETRY_SECONDS
+        if not await answer(url, result.body):
+            return result
+        again = await get(url)
+        return again if again.status == 200 else result
 
     return fetch
 

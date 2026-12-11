@@ -35,6 +35,7 @@ from app.crawlers.catalog.discovery import (
     ShopifyDiscovery,
     SitemapDiscovery,
 )
+from app.crawlers.catalog.gate import FormGate
 from app.crawlers.catalog.product import (
     LISTING_SUFFIX,
     CatalogProduct,
@@ -99,6 +100,8 @@ class StoreProfile:
     listing_urls: ListingUrls | None = None
     listing_pattern: str | None = None
     listing_fills: tuple[str, ...] = ()
+    #: A content form the fetch answers once (GamersGate's age check).
+    gate: FormGate | None = None
 
     def is_listing(self, url: str) -> bool:
         pattern = self.listing_pattern
@@ -465,6 +468,20 @@ def parse_tiriniti(url: str, html: str) -> list[CatalogProduct]:
 #: The birth-date form as the page itself; product pages carry the same form
 #: only as a hidden popup (``data-popup="1"``).
 _GAMERSGATE_AGE_PAGE = re.compile(r'id="check-age-form"\s+data-popup=""')
+#: The owner agreed (2026-12-11) that the crawler answers the form as an
+#: adult visitor would; the page then shows the product, its price and its
+#: activation countries. The store keeps the answer in the session cookie.
+GAMERSGATE_AGE_GATE = FormGate(
+    marker=re.compile(_GAMERSGATE_AGE_PAGE.pattern.encode()),
+    action="https://www.gamersgate.com/checkage/",
+    fields=(
+        ("age_year", "1990"),
+        ("age_month", "1"),
+        ("age_day", "1"),
+        ("type", "check"),
+    ),
+    csrf_meta="csrf-token",
+)
 
 
 GAMERSGATE_AGE_SKIP = "age check page (no price shown)"
@@ -1029,6 +1046,7 @@ PROFILES: dict[str, StoreProfile] = {
             listing_urls=gamersgate_listing_urls,
             listing_pattern=r"^https://www\.gamersgate\.com/api/games/\?",
             listing_fills=(GAMERSGATE_AGE_SKIP,),
+            gate=GAMERSGATE_AGE_GATE,
         ),
         StoreProfile(
             slug="indiegala",

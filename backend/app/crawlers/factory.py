@@ -270,6 +270,11 @@ def _adapter_class(profile: ScraperProfile) -> type:
                 # options travel as request-level kwargs.
                 return Fetcher.get(url, **{**self._base_options, **kwargs})
 
+            def post(self, url: str, **kwargs: Any) -> Any:  # type: ignore[override]
+                # Same surface for a form post (the catalog fetch answers
+                # a store's content gate this way).
+                return Fetcher.post(url, **{**self._base_options, **kwargs})
+
         adapter_cls: type = _StaticFetcherAdapter
 
     elif profile == ScraperProfile.HTTP_SESSION:
