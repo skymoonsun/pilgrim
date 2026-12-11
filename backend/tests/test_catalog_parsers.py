@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from app.crawlers.catalog.discovery import LinkDiscovery, page_links, sitemap_locs
-from app.crawlers.catalog.profiles import PROFILES, drm_from_text
+from app.crawlers.catalog.profiles import PROFILES, base_product, drm_from_text, read_page
 from app.crawlers.catalog.regions import (
     codes_to_region,
     country_names_to_codes,
@@ -505,6 +505,25 @@ def test_dlgamer_downloadable_content_is_dlc():
     )
     p = parse("dlgamer", html)
     assert (p.skip, p.product_type) == (None, "dlc")
+
+
+@pytest.mark.parametrize(
+    ("price", "skip"),
+    [("999.00", "placeholder price (999.00 EUR)"), ("9999", "placeholder price (9999.00 EUR)"), ("249.99", None)],
+)
+def test_dlgamer_placeholder_price_of_an_unreleased_game(price, skip):
+    """DLGamer lists "Blind Descent" (coming soon) as a pre-order at 999.00 EUR."""
+    html = ld({"@type": "Product", "name": "Blind Descent",
+               "offers": {"price": price, "priceCurrency": "EUR", "availability": "https://schema.org/PreOrder"}}) + (
+        "<p>Can be activated worldwide</p><span>Activation:</span><span>Steam</span>"
+    )
+    assert parse("dlgamer", html).skip == skip
+
+
+def test_try_price_of_999_is_a_real_price():
+    html = ld({"@type": "Product", "name": "EA SPORTS FC 26 Steam Key",
+               "offers": {"price": "999.00", "priceCurrency": "TRY", "availability": "InStock"}})
+    assert base_product(read_page("https://x.test/p", html), currency="TRY").skip is None
 
 
 def test_shopify_dlc_marker_segment():
