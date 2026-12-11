@@ -258,6 +258,15 @@ def test_foxngame_keeps_keys_and_skips_accounts():
      "Age of Empires IV Anniversary Edition", None, "GLOBAL"),
     ("Age of Empires II: Definitive Edition XBOX One / Xbox Series X|S CD Key",
      "Age of Empires II: Definitive Edition", "xbox", "GLOBAL"),
+    ("Sea of Thieves: 2024 Edition XBOX One / Xbox Series X|S / Windows 10 CD Key",
+     "Sea of Thieves: 2024 Edition", "xbox", "GLOBAL"),
+    ("Forza Horizon 5 XBOX One / Series X|S / Windows 10 PC CD Key",
+     "Forza Horizon 5", "xbox", "GLOBAL"),
+    ("Halo Infinite XBOX One / XBOX Series X|S / Windows 10 PC CD Key",
+     "Halo Infinite", "xbox", "GLOBAL"),
+    # A Cyrillic "С" in "СD".
+    ("HELLDIVERS Digital Deluxe Edition PC Steam СD Key",
+     "HELLDIVERS Digital Deluxe Edition", "steam", "GLOBAL"),
 ])
 def test_foxngame_name_drops_store_and_region_words(title, name, drm, region):
     data = {"Id": 7, "Name": title, "PriceValue": 99.9, "InStock": True,
