@@ -10,6 +10,8 @@ in flight.
 The store is never pushed: one request at a time per store, a pause after
 repeated "blocked" answers (403/429/503 or a challenge page) and a failed
 run after several pauses — the crawler does not try to get around a block.
+A page the store failed to serve (5xx, timeout) gets one more try
+``RETRY_AFTER`` later, before its run ends.
 """
 
 from __future__ import annotations
@@ -60,6 +62,12 @@ DISCOVERY_RETRY = timedelta(hours=2)
 #: Without a run, a source's feed is rewritten this often (keeps it fresh
 #: for readers that refuse old files).
 FEED_MAX_AGE = timedelta(hours=12)
+#: A page the store failed to serve (5xx, timeout) gets one more try this
+#: long after the failure, before its run ends.
+RETRY_AFTER = timedelta(minutes=10)
+#: ``last_error`` prefix of a page our parser failed on (not retried: the
+#: same page would fail the same way).
+PARSE_ERROR = "parse error: "
 #: Discovery needs this much of the tick left (sitemaps can be large).
 DISCOVERY_MIN_SECONDS = 120.0
 PAGE_BATCH = 40
@@ -394,8 +402,15 @@ async def _mark_page_gone(ctx: RunContext, page: CatalogPage) -> None:
     )
 
 
+def _is_retry(run: CatalogRun, page: CatalogPage) -> bool:
+    """Did this run already try the page (and fail)?"""
+    tried = aware(page.last_attempt_at)
+    return tried is not None and tried >= aware(run.started_at)
+
+
 async def _crawl_page(ctx: RunContext, page: CatalogPage) -> None:
     run = ctx.run
+    retry = _is_retry(run, page)
     result = await ctx.fetch(page.url)
     now = ctx.clock()
     page.last_status = result.status
@@ -424,6 +439,11 @@ async def _crawl_page(ctx: RunContext, page: CatalogPage) -> None:
         # The page stays in the queue (no attempt recorded).
         return
     page.last_attempt_at = now
+    # A retried page was counted as failed once already: an answer now
+    # moves it to done, another failure leaves the count as it is.
+    if retry:
+        run.pages_failed = max(0, run.pages_failed - 1)
+        ctx.count("retried")
     if result.status in (404, 410):
         await _mark_page_gone(ctx, page)
         run.pages_done += 1
@@ -441,7 +461,7 @@ async def _crawl_page(ctx: RunContext, page: CatalogPage) -> None:
     except Exception as exc:  # a parser bug must not stop the run
         logger.exception("Catalog parse failed for %s", page.url)
         page.error_count += 1
-        page.last_error = f"parse error: {type(exc).__name__}: {exc}"[:500]
+        page.last_error = f"{PARSE_ERROR}{type(exc).__name__}: {exc}"[:500]
         run.pages_failed += 1
         ctx.count(f"error: parse {type(exc).__name__}")
         return
@@ -488,6 +508,38 @@ async def _next_pages(ctx: RunContext) -> list[CatalogPage]:
         .limit(PAGE_BATCH)
     )
     return list(rows.scalars())
+
+
+async def _retry_pages(ctx: RunContext) -> tuple[list[CatalogPage], bool]:
+    """Pages this run failed on once, for their one retry.
+
+    Returns the pages whose retry is due and whether others still wait for
+    ``RETRY_AFTER``. Only a first failure qualifies (``error_count`` 1): a
+    page that also failed in the last run, or failed its retry, is left for
+    the next run. Parse errors are never retried.
+    """
+    run, now = ctx.run, ctx.clock()
+    rows = await ctx.session.execute(
+        select(CatalogPage)
+        .where(
+            CatalogPage.source_id == ctx.source.id,
+            CatalogPage.listed_run_id == run.id,
+            CatalogPage.gone.is_(False),
+            CatalogPage.error_count == 1,
+            CatalogPage.last_attempt_at >= run.started_at,
+            or_(
+                CatalogPage.last_ok_at.is_(None),
+                CatalogPage.last_ok_at < run.started_at,
+            ),
+            # A failure always sets ``last_error``.
+            CatalogPage.last_error.not_like(f"{PARSE_ERROR}%"),
+        )
+        .order_by(CatalogPage.last_attempt_at)
+        .limit(PAGE_BATCH)
+    )
+    pages = list(rows.scalars())
+    due = [p for p in pages if aware(p.last_attempt_at) <= now - RETRY_AFTER]
+    return due, len(due) < len(pages)
 
 
 async def _finish(ctx: RunContext) -> None:
@@ -583,6 +635,11 @@ async def advance_run(
                 return run
         while _monotonic() < deadline and run.status == CatalogRunStatus.CRAWLING:
             pages = await _next_pages(ctx)
+            if not pages:
+                pages, waiting = await _retry_pages(ctx)
+                if not pages and waiting:
+                    # Failed pages get their retry in a later tick.
+                    return run
             if not pages:
                 await _finish(ctx)
                 if settings is not None:

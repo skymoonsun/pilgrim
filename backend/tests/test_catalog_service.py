@@ -241,6 +241,83 @@ async def test_repeated_blocks_pause_then_fail_the_run(factory, profiles, settin
     assert run.pages_blocked == catalog_service.BLOCK_STREAK_LIMIT * catalog_service.BLOCK_PAUSE_LIMIT
 
 
+async def test_failed_page_is_retried_before_the_run_ends(factory, profiles, settings):
+    store = FakeStore(
+        pages={
+            f"{BASE}/sitemap.xml": (200, sitemap(f"{BASE}/p/1", f"{BASE}/p/2")),
+            f"{BASE}/p/1": (521, b"origin down"),
+            f"{BASE}/p/2": (200, product_page("Game Two", "5.00")),
+        }
+    )
+    await activate(factory)
+    clock = Clock()
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+
+    # The store's own error: the run waits instead of finishing without p/1.
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.CRAWLING
+    assert run.pages_failed == 1
+
+    # Too early for the retry: the store is left alone.
+    store.calls.clear()
+    clock.now = T0 + catalog_service.RETRY_AFTER - timedelta(minutes=1)
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+    assert store.calls == []
+
+    # The store is back: p/1 is read and the run ends with both offers.
+    store.pages[f"{BASE}/p/1"] = (200, product_page("Game One", "9.99"))
+    clock.now = T0 + catalog_service.RETRY_AFTER
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.SUCCEEDED
+    assert (run.pages_listed, run.pages_done, run.pages_failed) == (2, 2, 0)
+    assert [i["id"] for i in feed(settings)["items"]] == [f"{BASE}/p/1", f"{BASE}/p/2"]
+
+
+async def test_a_page_is_retried_only_once_per_run(factory, profiles, settings):
+    store = FakeStore(
+        pages={
+            f"{BASE}/sitemap.xml": (200, sitemap(f"{BASE}/p/1", f"{BASE}/p/2")),
+            f"{BASE}/p/1": (500, b"oops"),
+            f"{BASE}/p/2": (200, product_page("Game Two", "5.00")),
+        }
+    )
+    await activate(factory)
+    clock = Clock()
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+    clock.now = T0 + catalog_service.RETRY_AFTER
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.SUCCEEDED
+    assert (run.pages_done, run.pages_failed) == (1, 1)
+    assert store.calls.count(f"{BASE}/p/1") == 2
+
+    # Next day the page still fails: it is not retried again in that run
+    # (a store that keeps failing a page is not hammered).
+    store.calls.clear()
+    clock.now = T0 + timedelta(hours=25)
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=clock)
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.SUCCEEDED
+    assert store.calls.count(f"{BASE}/p/1") == 1
+
+
+async def test_a_parse_error_is_not_retried(factory, profiles, settings):
+    store = FakeStore(
+        pages={
+            f"{BASE}/sitemap.xml": (200, sitemap(f"{BASE}/p/1", f"{BASE}/p/2")),
+            f"{BASE}/p/1": (200, b"not json"),
+            f"{BASE}/p/2": (200, product_page("Game Two", "5.00")),
+        }
+    )
+    await activate(factory)
+    await run_tick(factory, settings, fetch_factory=store.factory, clock=Clock())
+    run = await last_run(factory)
+    assert run.status == CatalogRunStatus.SUCCEEDED
+    assert (run.pages_done, run.pages_failed) == (1, 1)
+
+
 async def test_challenge_page_counts_as_blocked():
     assert looks_blocked(200, b"<html><title>Just a moment...</title></html>")
     assert looks_blocked(403, b"")
