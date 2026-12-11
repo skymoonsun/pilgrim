@@ -165,6 +165,16 @@ def read_page(url: str, html: str) -> Page:
     )
 
 
+#: No game key costs this much in a hard currency: a store parks an
+#: unreleased game at it (DLGamer: "Blind Descent", pre-order, 999.00 EUR).
+#: TRY prices of 999 are real, so lira stores have no ceiling here.
+PLACEHOLDER_PRICE = {
+    "EUR": Decimal("999"),
+    "USD": Decimal("999"),
+    "GBP": Decimal("999"),
+}
+
+
 def base_product(page: Page, *, currency: str) -> CatalogProduct:
     """Title, id, price, currency, stock and image from JSON-LD/microdata."""
     out = CatalogProduct(url=page.url)
@@ -201,6 +211,9 @@ def base_product(page: Page, *, currency: str) -> CatalogProduct:
         return out.rejected("zero price")
     if out.currency != currency:
         return out.rejected(f"currency {out.currency}")
+    ceiling = PLACEHOLDER_PRICE.get(out.currency)
+    if ceiling is not None and out.price >= ceiling:
+        return out.rejected(f"placeholder price ({out.price} {out.currency})")
     if out.original_price is not None and out.original_price <= out.price:
         out.original_price = None
     return out
