@@ -646,6 +646,50 @@ def test_tiriniti_name_drops_the_key_and_region_suffix():
     assert (p.skip, p.name, p.drm, p.region) == (None, "The Sims 4 Cottage Living", "ea", "GLOBAL")
 
 
+def tiriniti_page(name: str, summary: str, price: str = "130.00") -> str:
+    return (
+        crumbs("Ana Sayfa", "Tüm Oyunlar", name)
+        + ld({"@type": "Product", "name": name,
+              "offers": [{"@type": "Offer", "priceSpecification": [{"price": price, "priceCurrency": "TRY"}]}]})
+        + f'<div class="summary entry-summary"><h1>{name}</h1>{summary}</div>'
+        + TIRINITI_RELATED
+    )
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        # live: Bully: Scholarship Edition Steam Gift
+        "<p>— oyun, Steam hediyesi olarak doğrudan sizin hesabınıza gönderilir. "
+        "Türkiye hesaplarıyla uyumlu, Steam mağaza fiyatından uygun.</p>",
+        # live: Fallout 3 Steam Key
+        "<p>Anahtar Hindistan, BAE, Suudi Arabistan, Kuveyt, Bahreyn, Katar, Mısır ve Lübnan "
+        "dışında her bölgede etkinleşir; Türkiye hesabında çalışır.</p>",
+    ],
+)
+def test_tiriniti_works_on_turkish_accounts(summary):
+    p = parse("tiriniti", tiriniti_page("Bully: Scholarship Edition Steam Gift", summary))
+    assert (p.skip, p.region, p.name, p.drm) == (None, "TR", "Bully: Scholarship Edition", "steam")
+
+
+def test_tiriniti_region_is_not_taken_from_the_related_products():
+    # The product area names no region; the related strip says "(Global)"
+    # (live: Call of Cthulhu Steam Key, 2026-12-11).
+    summary = "<p>Steam platformu gerekir | Key olarak teslim edilir | Kodunuz hemen teslim edilir</p>"
+    p = parse("tiriniti", tiriniti_page("Call of Cthulhu Steam Key", summary))
+    assert p.skip == "region unknown or not sold here"
+
+
+def test_tiriniti_xbox_game_accounts_are_not_keys():
+    # live: Diablo 2 Resurrected Xbox, category "Xbox Oyun Hesapları"
+    summary = (
+        '<a href="/kategori/xbox-oyun-hesaplari/">Xbox Oyun Hesapları</a>'
+        "<p>Platform : Xbox One, Xbox Series X, Xbox Series S</p>"
+    )
+    p = parse("tiriniti", tiriniti_page("Diablo 2 Resurrected Xbox One Series X|S", summary))
+    assert p.skip == "not a key (account or service)"
+
+
 def test_tiriniti_account_is_still_read_from_the_product_area():
     html = (
         crumbs("Ana Sayfa", "Tüm Oyunlar", "Serious Sam 3: BFE")
