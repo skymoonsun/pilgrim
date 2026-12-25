@@ -16,6 +16,7 @@ from uuid import UUID
 
 from celery.exceptions import SoftTimeLimitExceeded
 
+from app.crawlers.factory import APP_OWNED_FETCH_KEYS
 from app.workers.celery_app import celery_app
 
 if TYPE_CHECKING:
@@ -23,23 +24,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# ── App-owned fetch-option keys ─────────────────────────────────────
-# Keys of ``CrawlConfiguration.fetch_options`` that Pilgrim consumes
-# itself and must therefore NEVER be forwarded to a Scrapling fetcher
-# constructor: Scrapling's fetchers take strict keyword arguments, so
-# an app-owned key raises ``TypeError`` at ``create_fetcher`` time and
-# crashes every fetch before it starts (e.g.
-# ``FetcherSession(**{"proxy_retries": 3})`` on scrapling 0.5).
-# ``proxy_retries`` (the proxy-rotation budget) is the one app-owned
-# key so far: it is read from the RAW options by
-# ``app.services.proxy_rotation.resolve_proxy_attempts``. Any other
-# key is a genuine Scrapling kwarg (``timeout``, ``impersonate``,
-# ``stealthy_headers``, ``follow_redirects``, ...) and passes through.
-APP_OWNED_FETCH_KEYS: frozenset[str] = frozenset({"proxy_retries"})
-
-
 def strip_app_owned_keys(fetch_options: dict[str, Any] | None) -> dict[str, Any]:
     """Return a copy of *fetch_options* without the app-owned keys.
+
+    Pilgrim consumes those keys itself (see
+    ``app.crawlers.factory.APP_OWNED_FETCH_KEYS``).
 
     The input dict is NOT mutated — the raw options stay available
     (``resolve_proxy_attempts`` reads ``proxy_retries`` from them).
@@ -112,6 +101,7 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
 
         from app.crawlers.extraction import extract_data
         from app.crawlers.factory import create_fetcher, fetch_off_loop
+        from app.crawlers.robots import ensure_robots_allowed
         from app.models.crawl_job_result import CrawlJobResult
         from app.models.enums import CrawlJobStatus
         from app.models.valid_proxy import ValidProxy
@@ -167,6 +157,13 @@ def run_crawl_job(self, crawl_job_id: str) -> dict[str, str]:
                             min(settings.trustpilot_stagger_seconds, 30.0),
                         )
                     )
+
+                # 3c. Opt-in robots.txt check (``respect_robots_txt``).
+                await ensure_robots_allowed(
+                    job.target_url,
+                    config.fetch_options,
+                    user_agent=settings.robots_user_agent,
+                )
 
                 # 4. Fetch (through the healthy proxy pool when configured)
                 # Strip app-owned keys (``proxy_retries``) so they never

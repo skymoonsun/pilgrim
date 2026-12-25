@@ -136,26 +136,36 @@ table tr:nth-child(2) td     → Second row cells
 
 ### Nested Extraction
 
-For repeating elements (e.g., product cards on a listing page), use `children`:
+For repeating elements (product cards, reviews, forum threads), use `children`.
+One dict is built per matched element, so the values of a row stay together
+even when a row lacks a field; parallel `multiple` lists would shift.
 
 ```json
 {
   "fields": {
     "products": {
       "selector": "div.product-card",
-      "type": "css",
       "multiple": true,
+      "limit": 50,
       "children": {
-        "name": {"selector": "h3::text", "type": "css"},
-        "price": {"selector": ".price::text", "type": "css"},
-        "url": {"selector": "a::attr(href)", "type": "css"}
+        "id": {"selector": "./@data-id", "type": "xpath"},
+        "name": {"selector": "h3::text"},
+        "price": {"selector": ".price::text"},
+        "url": {"selector": "a::attr(href)"}
       }
     }
   }
 }
 ```
 
-> **Note:** Nested extraction via `children` is planned for a future release. Currently, use flat field definitions with `:nth-child()` or `:first-child` selectors for structured data.
+```json
+{"products": [{"id": "42", "name": "Example", "price": "$5", "url": "/p/42"}]}
+```
+
+- The row selector (CSS or XPath) must match elements, so no `::text`.
+- Child selectors run inside the row. XPath must be relative: `.//a/@href`, or `./@data-id` for the row's own attribute.
+- `limit` caps the rows (default 200). Without `multiple` the result is the first row's dict, or `null`.
+- One level only; `json_path` is not available inside `children`.
 
 ---
 
@@ -214,6 +224,7 @@ factory applies them as request-level kwargs):
 | `stealthy_headers` | bool | `true` | Use realistic browser headers |
 | `follow_redirects` | bool | `true` | Follow HTTP redirects |
 | `proxy_retries` | int | 3 | With `use_proxy: true` — max distinct proxies tried per fetch before falling back to a direct request (clamped to 1–5). **App-owned:** consumed by the worker (proxy rotation) and never forwarded to the Scrapling fetcher. See [Proxy Management Guide](proxy-management.md#proxy-rotation). |
+| `respect_robots_txt` | bool | `false` | Read the site's `robots.txt` first (cached for an hour) and fail the job with `Blocked by robots.txt` when the URL is disallowed for `PILGRIM_ROBOTS_USER_AGENT` (default `Pilgrim`). A missing file allows everything; an unreachable one (5xx, network error) blocks. **App-owned.** |
 
 Unknown keys for the chosen profile (e.g. `impersonate` on `stealth`,
 `headless` on `fetcher`) are logged as warnings and ignored by the fetcher

@@ -25,6 +25,8 @@ Pilgrim is a **"Scraping as a Service"** microservice that automates web data co
 ## ✨ Features
 
 - **Config-driven scraping** — Define extraction rules (CSS/XPath selectors) once, reuse across multiple URLs
+- **Repeated rows** — Turn lists (reviews, threads, search results) into one record per row with `children`
+- **robots.txt support** — Opt in per config with `respect_robots_txt`
 - **AI-powered config generation** — Describe what to extract in natural language; AI generates the selectors for you
 - **Proxy management** — Fetch, parse, validate, and rotate proxies from configurable sources with health monitoring
 - **Manual proxy support** — Add paid/custom proxies individually or in bulk; they persist until deleted
@@ -323,6 +325,9 @@ All configuration is managed via environment variables. See [`.env.example`](.en
 | `PILGRIM_STALE_RUNNING_GRACE_SECONDS` | Stale-job sweep fails `RUNNING` crawl jobs idle longer than `CELERY_TIME_LIMIT` + this | `300` |
 | `PILGRIM_STALE_QUEUED_MAX_AGE_SECONDS` | Stale-job sweep fails `QUEUED` crawl jobs older than this | `3600` |
 | `PILGRIM_STALE_JOB_SWEEP_INTERVAL_SECONDS` | How often beat runs the stale-job sweep | `300` |
+| `PILGRIM_JOB_RETENTION_DAYS` | Delete finished crawl jobs and their results after this many days (`0` = keep) | `0` |
+| `PILGRIM_ROBOTS_USER_AGENT` | Product token matched against `robots.txt` (configs with `respect_robots_txt`) | `Pilgrim` |
+| `PILGRIM_CATALOG_ENABLED` | Schedule the store-catalog tick; set `false` when no catalog worker runs | `true` |
 | `PILGRIM_CATALOG_TICK_SECONDS` | Time slice of one store-catalog tick (stores advance in parallel inside it) | `240` |
 | `PILGRIM_CATALOG_FEED_DIR` | Where catalog feed files are written (`<dir>/<slug>/<slug>-<UTC stamp>.json`) | `/data/catalog-feeds` |
 | `PILGRIM_CATALOG_FEED_KEEP` | Feed files kept per store | `3` |
@@ -540,6 +545,7 @@ curl -X POST http://localhost:8000/api/v1/ai/suggest-proxy-source \
 | `pilgrim.proxy.validate_proxies` | `maintenance` | Test proxy connectivity against validation URLs |
 | `pilgrim.proxy.expire_proxies` | `maintenance` | Remove expired proxies (runs hourly via beat) |
 | `pilgrim.maintenance.fail_stale_jobs` | `maintenance` | Fail crawl jobs stuck `RUNNING` (idle past `CELERY_TIME_LIMIT` + grace: worker killed or lost) or `QUEUED` (older than max age: task lost) — every 5 min via beat |
+| `pilgrim.maintenance.delete_old_jobs` | `maintenance` | Delete finished jobs past `PILGRIM_JOB_RETENTION_DAYS` — every 6 h, only when set |
 | `pilgrim.catalog.tick` | `catalog` | Store catalog crawls: start due runs, crawl pages for one time slice, write price feeds — every minute via beat, own `catalog-worker` |
 
 A crawl job never stays `RUNNING` or `QUEUED` for good: a Celery soft time

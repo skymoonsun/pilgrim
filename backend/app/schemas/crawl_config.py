@@ -9,13 +9,40 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.models.enums import ScraperProfile
 
 
-def _validate_raw_body_spec(spec: dict | None) -> dict | None:
-    """Reject malformed ``raw_body`` extraction specs.
+def _validate_children(name: str, field: dict) -> None:
+    """Reject a malformed ``children`` (repeated rows) field."""
+    selector = field.get("selector")
+    if not isinstance(selector, str) or not selector.strip():
+        raise ValueError(f"{name}: a field with 'children' needs a selector")
+    if field.get("type", "css") not in {"css", "xpath"}:
+        raise ValueError(f"{name}: a field with 'children' must use css or xpath")
+    children = field["children"]
+    if not isinstance(children, dict) or not children:
+        raise ValueError(f"{name}.children must define at least one field")
+    for child_name, child in children.items():
+        if not isinstance(child, dict) or child.get("type", "css") not in {"css", "xpath"}:
+            raise ValueError(f"{name}.children.{child_name} must use css or xpath")
+        if "children" in child:
+            raise ValueError(f"{name}.children.{child_name} cannot be nested further")
+    limit = field.get("limit", 1)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError(f"{name}.limit must be a positive integer")
+
+
+def _validate_extraction_spec(spec: dict | None) -> dict | None:
+    """Reject malformed ``children`` fields and ``raw_body`` specs.
 
     ``raw_body`` is a whole-response mode, so it cannot be combined with
     ``fields``, and ``max_bytes`` must be a positive integer.
     """
-    if not spec or "raw_body" not in spec:
+    if not spec:
+        return spec
+    fields = spec.get("fields")
+    if isinstance(fields, dict):
+        for name, field in fields.items():
+            if isinstance(field, dict) and "children" in field:
+                _validate_children(name, field)
+    if "raw_body" not in spec:
         return spec
     if "fields" in spec:
         raise ValueError("extraction_spec cannot combine 'raw_body' with 'fields'")
@@ -67,7 +94,7 @@ class CrawlConfigCreate(BaseModel):
     @field_validator("extraction_spec")
     @classmethod
     def _check_extraction_spec(cls, value: dict) -> dict:
-        return _validate_raw_body_spec(value) or {}
+        return _validate_extraction_spec(value) or {}
 
 
 # ── Update (partial) ────────────────────────────────────────────
@@ -90,7 +117,7 @@ class CrawlConfigUpdate(BaseModel):
     @field_validator("extraction_spec")
     @classmethod
     def _check_extraction_spec(cls, value: dict | None) -> dict | None:
-        return _validate_raw_body_spec(value)
+        return _validate_extraction_spec(value)
 
 
 # ── Response ─────────────────────────────────────────────────────

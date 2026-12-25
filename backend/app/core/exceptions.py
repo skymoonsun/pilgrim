@@ -64,6 +64,16 @@ class CrawlingError(AppException):
         )
 
 
+class RobotsDisallowedError(AppException):
+    """The crawl config respects robots.txt and the site disallows the URL."""
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(
+            message=f"Blocked by robots.txt: {url} ({reason})",
+            code="ROBOTS_DISALLOWED",
+        )
+
+
 class RateLimitExceededError(AppException):
     """Raised when rate limits are exceeded."""
 

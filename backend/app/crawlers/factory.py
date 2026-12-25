@@ -70,8 +70,11 @@ logger = logging.getLogger(__name__)
 
 #: ``fetch_options`` keys Pilgrim consumes itself and never forwards to
 #: scrapling.  ``proxy_retries`` (the proxy-rotation budget) is read from
-#: the *raw* options by ``app.services.proxy_rotation.resolve_proxy_attempts``.
-APP_OWNED_FETCH_KEYS: frozenset[str] = frozenset({"proxy_retries"})
+#: the *raw* options by ``app.services.proxy_rotation.resolve_proxy_attempts``,
+#: ``respect_robots_txt`` by ``app.crawlers.robots.ensure_robots_allowed``.
+APP_OWNED_FETCH_KEYS: frozenset[str] = frozenset(
+    {"proxy_retries", "respect_robots_txt"}
+)
 
 # Keyword surfaces mirrored from scrapling >= 0.5's own typing:
 # ``RequestParams`` (curl_cffi backends) and ``StealthSession`` (browser).

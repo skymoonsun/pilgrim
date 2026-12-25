@@ -3,11 +3,48 @@
 Import this module in workers and beat to get the shared ``celery_app``.
 """
 
+from typing import Any
+
 from celery import Celery
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 
 settings = get_settings()
+
+
+def build_beat_schedule(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Periodic tasks for *settings* (optional ones only when enabled)."""
+    schedule: dict[str, dict[str, Any]] = {
+        "check-schedules-every-30s": {
+            "task": "pilgrim.schedule.check_schedules",
+            "schedule": 30.0,  # seconds
+        },
+        "expire-proxies-every-hour": {
+            "task": "pilgrim.proxy.expire_proxies",
+            "schedule": 3600.0,  # every hour
+        },
+        # Backstop for crawl jobs stuck RUNNING (worker killed) or QUEUED
+        # (task lost) — see app.workers.tasks.maintenance.
+        "fail-stale-crawl-jobs": {
+            "task": "pilgrim.maintenance.fail_stale_jobs",
+            "schedule": float(settings.stale_job_sweep_interval_seconds),
+        },
+    }
+    if settings.job_retention_days > 0:
+        schedule["delete-old-crawl-jobs"] = {
+            "task": "pilgrim.maintenance.delete_old_jobs",
+            "schedule": 6 * 3600.0,
+        }
+    if settings.catalog_enabled:
+        # Store catalog crawls (app.workers.tasks.catalog); a tick that
+        # could not start within the minute is dropped, not queued up.
+        schedule["catalog-tick-every-minute"] = {
+            "task": "pilgrim.catalog.tick",
+            "schedule": 60.0,
+            "options": {"expires": 55},
+        }
+    return schedule
+
 
 celery_app = Celery(
     "pilgrim",
@@ -56,27 +93,5 @@ celery_app.conf.update(
     },
 
     # Beat schedule — polling-based scheduler
-    beat_schedule={
-        "check-schedules-every-30s": {
-            "task": "pilgrim.schedule.check_schedules",
-            "schedule": 30.0,  # seconds
-        },
-        "expire-proxies-every-hour": {
-            "task": "pilgrim.proxy.expire_proxies",
-            "schedule": 3600.0,  # every hour
-        },
-        # Backstop for crawl jobs stuck RUNNING (worker killed) or QUEUED
-        # (task lost) — see app.workers.tasks.maintenance.
-        "fail-stale-crawl-jobs": {
-            "task": "pilgrim.maintenance.fail_stale_jobs",
-            "schedule": float(settings.stale_job_sweep_interval_seconds),
-        },
-        # Store catalog crawls (app.workers.tasks.catalog); a tick that
-        # could not start within the minute is dropped, not queued up.
-        "catalog-tick-every-minute": {
-            "task": "pilgrim.catalog.tick",
-            "schedule": 60.0,
-            "options": {"expires": 55},
-        },
-    },
+    beat_schedule=build_beat_schedule(settings),
 )

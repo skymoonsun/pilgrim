@@ -6,13 +6,16 @@ jobs nothing in-process can finish: a worker killed by the hard time
 limit, OOM or a container restart leaves its row RUNNING, and a task lost
 between the committed row and the broker leaves it QUEUED.  Clients such
 as keytickr-core wait on these rows, so they must reach a final status.
+
+``delete_old_jobs`` (every 6 h, only with ``PILGRIM_JOB_RETENTION_DAYS`` > 0)
+removes finished jobs and their results past the retention period.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.workers.celery_app import celery_app
@@ -82,3 +85,44 @@ async def _fail_stale_jobs() -> dict[str, int]:
             [str(job_id) for job_id in sweep.queued],
         )
     return {"running": len(sweep.running), "queued": len(sweep.queued)}
+
+
+@celery_app.task(
+    name="pilgrim.maintenance.delete_old_jobs",
+    queue="maintenance",
+)
+def delete_old_jobs() -> dict[str, int]:
+    """Delete finished crawl jobs older than ``PILGRIM_JOB_RETENTION_DAYS``."""
+    return asyncio.run(_delete_old_jobs())
+
+
+async def _delete_old_jobs() -> dict[str, int]:
+    from sqlalchemy.ext.asyncio import (
+        AsyncSession,
+        async_sessionmaker,
+        create_async_engine,
+    )
+
+    from app.core.config import get_settings
+    from app.services.crawl_job_service import CrawlJobService
+
+    settings = get_settings()
+    if settings.job_retention_days <= 0:
+        return {"deleted": 0}
+    cutoff = datetime.now(UTC) - timedelta(days=settings.job_retention_days)
+    engine = create_async_engine(str(settings.database_url))
+    try:
+        session_factory = async_sessionmaker(
+            engine, class_=AsyncSession, expire_on_commit=False
+        )
+        async with session_factory() as session:
+            deleted = await CrawlJobService(session).delete_finished_before(cutoff)
+    finally:
+        await engine.dispose()
+    if deleted:
+        logger.info(
+            "Deleted %d finished crawl job(s) older than %d day(s)",
+            deleted,
+            settings.job_retention_days,
+        )
+    return {"deleted": deleted}

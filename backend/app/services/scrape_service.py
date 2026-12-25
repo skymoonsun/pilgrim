@@ -11,6 +11,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.schemas.crawl import ScrapeResponse
 from app.services.crawl_config_service import CrawlConfigService
 
@@ -39,7 +40,13 @@ class ScrapeService:
         try:
             from app.crawlers.extraction import extract_data
             from app.crawlers.factory import create_fetcher, fetch_off_loop
+            from app.crawlers.robots import ensure_robots_allowed
 
+            await ensure_robots_allowed(
+                url,
+                config.fetch_options,
+                user_agent=get_settings().robots_user_agent,
+            )
             fetcher = create_fetcher(
                 profile=config.scraper_profile,
                 fetch_options=config.fetch_options or {},
