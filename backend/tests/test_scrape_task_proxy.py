@@ -411,7 +411,9 @@ class TestRunJobProxyRotation:
 
 class TestStripAppOwnedFetchKeys:
     def test_proxy_retries_is_the_only_app_owned_key(self) -> None:
-        assert APP_OWNED_FETCH_KEYS == frozenset({"proxy_retries"})
+        assert APP_OWNED_FETCH_KEYS == frozenset(
+            {"proxy_retries", "respect_robots_txt"}
+        )
 
     def test_strips_proxy_retries_and_keeps_scrapling_kwargs(self) -> None:
         raw: dict[str, Any] = {

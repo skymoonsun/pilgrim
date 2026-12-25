@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
@@ -179,6 +179,34 @@ class CrawlJobService:
         )
         await self.session.commit()
         return StaleJobSweep(running=running, queued=queued)
+
+    async def delete_finished_before(
+        self, cutoff: datetime, *, batch_size: int = 1000
+    ) -> int:
+        """Delete finished jobs (and their results) older than *cutoff*.
+
+        Works in committed batches, so a large backlog never holds one long
+        transaction.  Returns the number of deleted jobs.
+        """
+        deleted = 0
+        while True:
+            result = await self.session.execute(
+                select(CrawlJob.id)
+                .where(
+                    CrawlJob.status.in_(TERMINAL_STATUSES),
+                    CrawlJob.created_at < cutoff,
+                )
+                .limit(batch_size)
+            )
+            ids = list(result.scalars().all())
+            if not ids:
+                return deleted
+            await self.session.execute(
+                delete(CrawlJobResult).where(CrawlJobResult.crawl_job_id.in_(ids))
+            )
+            await self.session.execute(delete(CrawlJob).where(CrawlJob.id.in_(ids)))
+            await self.session.commit()
+            deleted += len(ids)
 
     async def _fail_where(self, *conditions: Any, error_message: str) -> list[UUID]:
         result = await self.session.execute(

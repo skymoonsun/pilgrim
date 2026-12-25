@@ -28,6 +28,32 @@ page.
   when absent or when no block matches.
 * ``multiple`` — if ``true`` return a list; otherwise first match only
 
+## Repeated rows (``children``)
+
+```json
+{
+  "fields": {
+    "reviews": {
+      "selector": "article.review",
+      "multiple": true,
+      "limit": 50,
+      "children": {
+        "author": {"selector": ".author"},
+        "url": {"selector": "a.permalink::attr(href)"},
+        "id": {"selector": "./@data-id", "type": "xpath"}
+      }
+    }
+  }
+}
+```
+
+A field with ``children`` matches row *elements* (``css`` or ``xpath``) and
+yields one dict per row (a single dict without ``multiple``).  Each child
+selector is resolved inside its row, so the values of one row stay together
+even when a row lacks a child (parallel ``multiple`` lists would shift).  A
+child XPath must be relative (``.//a``, or ``./@data-id`` for the row's own
+attribute).  ``limit`` caps the rows (default 200).
+
 ## Raw body mode
 
 ```json
@@ -113,6 +139,9 @@ def _resolve_json_path(data: Any, path: str) -> Any:
     return current
 
 logger = logging.getLogger(__name__)
+
+# Rows kept by a field with ``children`` and no ``limit`` of its own.
+DEFAULT_ROW_LIMIT = 200
 
 # Regex to detect ::text or ::attr(...) at the end of a CSS selector
 _CSS_PSEUDO_RE = re.compile(r"::(?:text|attr\([^)]+\))\s*$")
@@ -265,6 +294,54 @@ def _extract_raw_body(response: Any, options: dict) -> dict[str, Any]:
     }
 
 
+def _extract_children(node: Any, field_name: str, spec: dict) -> Any:
+    """Extract the rows of a field with ``children``.
+
+    Returns a list of dicts for a ``multiple`` field, otherwise the first
+    row's dict (``None`` when nothing matched).
+    """
+    selector = spec.get("selector", "")
+    # No ``::text`` normalisation here: a row must stay an element.
+    if spec.get("type", "css") == "xpath":
+        matched = node.xpath(selector)
+    else:
+        matched = node.css(selector)
+
+    multiple = spec.get("multiple", False)
+    limit = spec.get("limit", DEFAULT_ROW_LIMIT) if multiple else 1
+    rows: list[dict[str, Any]] = []
+    for element in list(matched or [])[:limit]:
+        row: dict[str, Any] = {}
+        for name, child in spec["children"].items():
+            try:
+                row[name] = _extract_selected(element, child)
+            except Exception as exc:
+                logger.error(
+                    "Extraction error for field '%s.%s' (selector='%s'): %s",
+                    field_name,
+                    name,
+                    child.get("selector", ""),
+                    exc,
+                )
+                row[name] = [] if child.get("multiple", False) else None
+        rows.append(row)
+    if multiple:
+        return rows
+    return rows[0] if rows else None
+
+
+def _extract_selected(node: Any, spec: dict) -> Any:
+    """Value(s) of a ``css`` / ``xpath`` field on a page or row element."""
+    selector = spec.get("selector", "")
+    if spec.get("type", "css") == "xpath":
+        selected = node.xpath(selector)
+    else:
+        selected = node.css(_normalise_css_selector(selector))
+    if spec.get("multiple", False):
+        return selected.getall() if selected else []
+    return selected.get() if selected else None
+
+
 def extract_data(
     response: Any,
     extraction_spec: dict,
@@ -302,7 +379,9 @@ def extract_data(
         multiple = spec.get("multiple", False)
 
         try:
-            if selector_type == "json_path":
+            if spec.get("children"):
+                result[field_name] = _extract_children(response, field_name, spec)
+            elif selector_type == "json_path":
                 source = spec.get("source", "next_data")
                 if source == "next_data":
                     source_data = next_data
@@ -322,19 +401,8 @@ def extract_data(
                     result[field_name] = resolved[0] if resolved else None
                 else:
                     result[field_name] = resolved
-            elif selector_type == "xpath":
-                selected = response.xpath(selector)
-                if multiple:
-                    result[field_name] = selected.getall() if selected else []
-                else:
-                    result[field_name] = selected.get() if selected else None
             else:
-                effective_selector = _normalise_css_selector(selector)
-                selected = response.css(effective_selector)
-                if multiple:
-                    result[field_name] = selected.getall() if selected else []
-                else:
-                    result[field_name] = selected.get() if selected else None
+                result[field_name] = _extract_selected(response, spec)
 
         except Exception as exc:
             logger.error(
@@ -389,7 +457,15 @@ def extract_data_with_metadata(
         multiple = spec.get("multiple", False)
 
         try:
-            if selector_type == "json_path":
+            if spec.get("children"):
+                raw_value = _extract_children(response, field_name, spec)
+                rows = raw_value if isinstance(raw_value, list) else [raw_value]
+                rows = [row for row in rows if row is not None]
+                match_count = len(rows)
+                matched = match_count > 0
+                sample = str(rows[0])[:sample_max_length] if rows else None
+
+            elif selector_type == "json_path":
                 source = spec.get("source", "next_data")
                 if source == "next_data":
                     source_data = next_data

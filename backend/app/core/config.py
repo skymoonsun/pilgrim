@@ -95,10 +95,32 @@ class Settings(BaseSettings):
         validation_alias="PILGRIM_STALE_JOB_SWEEP_INTERVAL_SECONDS",
     )
 
+    # ── Finished-job retention (``pilgrim.maintenance.delete_old_jobs``) ──
+    # Finished crawl jobs older than this many days are deleted together
+    # with their results; 0 keeps them forever.
+    job_retention_days: int = Field(
+        default=0,
+        ge=0,
+        validation_alias="PILGRIM_JOB_RETENTION_DAYS",
+    )
+
+    # ── robots.txt (``fetch_options.respect_robots_txt``) ────────────
+    robots_user_agent: str = Field(
+        default="Pilgrim",
+        min_length=1,
+        validation_alias="PILGRIM_ROBOTS_USER_AGENT",
+        description="Product token matched against robots.txt groups",
+    )
+
     # ── Store catalog crawls (``pilgrim.catalog.tick``) ──────────
     # Beat starts a tick every minute on the ``catalog`` queue; one tick
     # crawls every running catalog run for at most ``tick seconds`` and
     # then hands over to the next tick (state lives in PostgreSQL).
+    catalog_enabled: bool = Field(
+        default=True,
+        description="Schedule the store-catalog tick (needs a catalog worker)",
+        validation_alias="PILGRIM_CATALOG_ENABLED",
+    )
     catalog_tick_seconds: int = Field(
         default=240,
         ge=30,
