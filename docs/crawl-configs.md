@@ -224,7 +224,7 @@ factory applies them as request-level kwargs):
 | `stealthy_headers` | bool | `true` | Use realistic browser headers |
 | `follow_redirects` | bool | `true` | Follow HTTP redirects |
 | `proxy_retries` | int | 3 | With `use_proxy: true` — max distinct proxies tried per fetch before falling back to a direct request (clamped to 1–5). **App-owned:** consumed by the worker (proxy rotation) and never forwarded to the Scrapling fetcher. See [Proxy Management Guide](proxy-management.md#proxy-rotation). |
-| `respect_robots_txt` | bool | `false` | Read the site's `robots.txt` first (cached for an hour) and fail the job with `Blocked by robots.txt` when the URL is disallowed for `PILGRIM_ROBOTS_USER_AGENT` (default `Pilgrim`). A missing file allows everything; an unreachable one (5xx, network error) blocks. **App-owned.** |
+| `respect_robots_txt` | bool | `false` | Read the site's `robots.txt` first (cached for an hour) and fail the job with `Blocked by robots.txt` when the URL is disallowed for `PILGRIM_ROBOTS_USER_AGENT` (default `Pilgrim`). A missing file allows everything; an unreachable one (5xx, network error) blocks. The file is requested with this config's own `impersonate`, `stealthy_headers` and `User-Agent` header, so a crawler that names itself (`{"impersonate": null, "stealthy_headers": false, "headers": {"User-Agent": "ExampleBot/1.0 (+https://example.com/bot)"}}`) does so here too. **App-owned.** |
 
 Unknown keys for the chosen profile (e.g. `impersonate` on `stealth`,
 `headless` on `fetcher`) are logged as warnings and ignored by the fetcher
