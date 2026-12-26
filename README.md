@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/cover.png" alt="Pilgrim" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cover_dark.png" />
+    <img src="docs/assets/cover.png" alt="Pilgrim" width="100%" />
+  </picture>
 </p>
 
 <h1 align="center">Pilgrim</h1>
@@ -638,4 +641,4 @@ Two Compose files are provided:
 
 ## License
 
-MIT
+[MIT](LICENSE)
