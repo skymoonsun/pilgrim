@@ -88,6 +88,33 @@ async def test_an_unreachable_file_blocks_and_is_retried_soon(
     assert len(requested) == 2
 
 
+async def test_the_file_is_requested_with_the_configs_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested = _serve(monkeypatch, SimpleNamespace(status=200, body=b""))
+    used: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        robots, "create_fetcher", lambda _profile, options: used.append(options)
+    )
+    named = {
+        **_ON,
+        "impersonate": None,
+        "stealthy_headers": False,
+        "headers": {"user-agent": "ExampleBot/1.0", "Authorization": "secret"},
+        "timeout": 60,
+    }
+    await _check("https://example.com/a", named)
+    await _check("https://example.com/b", named)
+    await _check("https://example.com/a")
+
+    assert len(requested) == 2  # one per identity
+    assert used[0]["headers"] == {"user-agent": "ExampleBot/1.0"}
+    assert used[0]["impersonate"] is None
+    assert used[0]["stealthy_headers"] is False
+    assert used[0]["timeout"] == 10
+    assert "headers" not in used[1]
+
+
 def test_the_option_never_reaches_scrapling() -> None:
     clean, dropped = prepare_fetch_options(
         ScraperProfile.FETCHER, {"respect_robots_txt": True, "timeout": 5}
